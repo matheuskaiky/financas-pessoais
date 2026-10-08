@@ -139,7 +139,7 @@ button.secondary, .btn.secondary { background: var(--solid-1); color: var(--fore
 button.secondary:hover, .btn.secondary:hover { background: var(--fill-1); color: var(--forest); box-shadow: var(--sh-1); }
 .btn[aria-current="true"] { background: var(--forest); color: var(--on-accent); border-color: var(--forest); }
 button.link { background: none; box-shadow: none; color: var(--forest); padding: 0 6px; min-height: 44px; text-decoration: underline; font-weight: 500; }
-button.link.danger { color: var(--neg); } button.link:hover { background: none; box-shadow: none; color: var(--head); }
+button.link.danger { color: var(--neg); background: none; box-shadow: none; }  /* beats the generic filled button.danger */ button.link:hover { background: none; box-shadow: none; color: var(--head); }
 label.field, .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .field > span, label.field > span { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--soft); }
 input[type=text], input[type=date], input[type=month], input[type=search], input[type=number], input[type=password], input[type=email], input[type=file], select {
@@ -200,13 +200,14 @@ details[open] > summary::before { content: "−"; }
 .row { border-bottom: 1px solid var(--line-soft); }
 
 @media (min-width: 700px) {
-  .rowhead { display: grid; }
+  .rowhead:not(.entry-head) { display: grid; }
 }
+@container entries (min-width: 700px) { .rowhead.entry-head { display: grid; } }
 .day-head { padding: 9px 24px; background: var(--th-bg); -webkit-backdrop-filter: saturate(180%) blur(12px); backdrop-filter: saturate(180%) blur(12px); border-bottom: 1px solid var(--line); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; color: var(--soft); text-transform: uppercase; }
 .entry .c-date { display: none; } .entry .c-desc { grid-area: desc; display: flex; flex-direction: column; min-width: 0; font-weight: 500; }
 .entry .c-cat { grid-area: cat; font-size: 13px; color: var(--soft); } .entry .c-acct { grid-area: acct; font-size: 13px; color: var(--soft); text-align: right; }
 .entry .c-amt { grid-area: amt; font-weight: 600; text-align: right; white-space: nowrap; } .entry .c-act { grid-area: act; }
-@media (min-width: 700px) {
+@container entries (min-width: 700px) {
   .entry .c-date { display: none; } 
   .entry .c-desc, .entry .c-cat, .entry .c-acct, .entry .c-amt, .entry .c-act { grid-area: auto; font-size: 14.5px; }
   .entry .c-cat, .entry .c-acct { font-size: 14px; }

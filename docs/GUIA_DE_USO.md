@@ -63,6 +63,7 @@ Se você prefere o WSL, rode tudo **dentro do WSL** (Ubuntu):
 | `financas transfer 500,00 --from "Conta corrente" --to Caixinha` | Transferência entre contas (aporte, resgate, ...) |
 | `financas list \| delete` | Lançamentos do mês; apagar um lançamento |
 | `financas balance set \| list` | Saldo informado; mostra a diferença para o saldo calculado |
+| `financas balance calibrate -t "Conta=44,86" --opening 01/01/2026 --on 08/10/2026 [--apply]` | Calcula o saldo de abertura que faz a conta chegar ao saldo conhecido numa data (simulação por padrão; com `--apply` faz backup e remove os saldos intermediários que ficam redundantes) |
 | `financas summary -m 2026-07 \| -y 2026` | Totais do mês ou do ano |
 | `financas style institution \| account \| category` | Cor e imagem escolhidas por você |
 | `financas log show` | Últimas falhas registradas neste computador (também em Mais → Diagnóstico) |
@@ -72,7 +73,7 @@ Se você prefere o WSL, rode tudo **dentro do WSL** (Ubuntu):
 | `financas statement list \| show \| pay \| inform \| difference \| dates` | Faturas: situação, pagamento (parcial ou total), conferência com o total do banco, diferença e correção de datas |
 | `financas invest list` | Contas de investimento: valor atual (líquido), aportes, rendimento, retorno e idade da avaliação |
 | `financas invest value CONTA 10.000,00 --gross 10.200,00` | Registra a avaliação de uma conta (líquido e, opcional, bruto) e mostra o rendimento desde a anterior |
-| `financas invest flow CONTA 500,00 --from "Conta corrente"` | Aporte (ou `--withdraw` para resgate): é transferência, não receita nem despesa |
+| `financas invest flow CONTA 500,00 --from "Conta corrente"` | Aporte (ou `--withdraw` para resgate): é transferência, não receita nem despesa No resgate, o formulário web aceita o **valor líquido recebido**: a diferença para o bruto (imposto, taxas) sai como transferência sem contrapartida, nunca como despesa |
 | `financas invest settings CONTA --class fixed_income --emergency --tracking holdings` | Classe, reserva de emergência e nível de controle (por conta ou por aplicação) |
 | `financas invest holding add \| list \| value \| flow \| redeem \| flags` | Aplicações de renda fixa (CDB, LCI, Tesouro...) numa conta controlada por aplicação |
 | `financas invest ladder \| liquidity \| fgc \| emergency` | Escada de vencimentos, faixas de liquidez, exposição ao FGC por grupo e cobertura da reserva de emergência |
@@ -96,6 +97,10 @@ financas card buy --card "Cartão X" --date 2026-07-26 --total 301,00 --installm
 # compra já em andamento: parcela 3 de 10, de R$ 61,88, na fatura de set/2026
 financas card buy --card "Cartão X" --installment-value 61,88 --current 3 --of 10 --statement 2026-09
 ```
+
+### Lançamentos: ano, mês e filtros
+
+Os botões **Ano** e **Por mês** de Lançamentos sempre começam limpos (sem filtros herdados); as setas de mês ou ano mantêm os filtros ativos. Ao salvar um lançamento que ficaria escondido pelos filtros atuais, eles são removidos para a linha aparecer e ser destacada.
 
 ## Corrigir lançamentos, renomear categorias e antecipar parcelas (pelo site)
 

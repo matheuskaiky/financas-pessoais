@@ -39,7 +39,12 @@ from financas.application.queries.planning import (
     GetRecurring,
 )
 from financas.application.queries.summary import GetSummary, Period
-from financas.application.use_cases.balances import RecordBalance, RecordBalanceCommand
+from financas.application.use_cases.balances import (
+    CalibrateOpeningBalances,
+    CalibrationTarget,
+    RecordBalance,
+    RecordBalanceCommand,
+)
 from financas.application.use_cases.budget import SetCategoryBudget
 from financas.application.use_cases.cards import (
     CardPurchaseCommand,
@@ -565,6 +570,9 @@ def reconcile_transfers(
             help="--dry-run (padrão) só mostra os pares; --apply liga os pares seguros.",
         ),
     ] = False,
+    min_confidence: Annotated[
+        int, typer.Option("--min-confidence", help="Confiança mínima (%) para ligar (mín. 70).")
+    ] = 90,
 ) -> None:
     """Acha lançamentos antigos que são as duas pontas de uma transferência entre contas.
 
@@ -597,11 +605,12 @@ def reconcile_transfers(
     if not apply:
         console.print("Simulação: nada foi alterado. Use --apply para ligar os pares seguros.")
         return
-    if not report.applicable:
+    eligible = [v for v in report.applicable if v.proposal.confidence >= min_confidence]
+    if not eligible:
         console.print("Nenhum par seguro para ligar.")
         return
     console.print(f"Backup criado em {c.backup()}.")
-    result = ApplyTransferPairs(c.uow).execute()
+    result = ApplyTransferPairs(c.uow).execute(min_confidence)
     console.print(
         f"{result.linked} transferência(s) ligada(s). Esses lançamentos não contam mais "
         "como receita nem despesa."
@@ -702,6 +711,77 @@ def balance_set(
             f"O sistema esperava {format_brl(result.computed_cents)}; diferença de "
             f"{format_brl(result.difference_cents)} (lançamentos faltando ou rendimento)."
         )
+
+
+@balance_app.command("calibrate")
+@handle_errors
+def balance_calibrate(
+    target: Annotated[
+        list[str],
+        typer.Option(
+            "--target",
+            "-t",
+            help='Conta e saldo real, por exemplo: --target "Caixa c/c=44,86" (repita a opção).',
+        ),
+    ],
+    opening: Annotated[
+        str, typer.Option("--opening", help="Data do saldo de abertura (dd/mm/aaaa).")
+    ] = "01/01/2026",
+    on: Annotated[
+        str, typer.Option("--on", help="Data do saldo real informado (dd/mm/aaaa).")
+    ] = "08/10/2026",
+    apply: Annotated[
+        bool, typer.Option("--apply/--dry-run", help="--dry-run (padrão) só calcula.")
+    ] = False,
+) -> None:
+    """Calcula o saldo de abertura para os lançamentos baterem com um saldo real conhecido.
+
+    abertura = saldo real − soma dos lançamentos depois da abertura, até a data do saldo real.
+    Com --apply, saldos informados entre as duas datas (que não batem com os lançamentos) são
+    removidos e a abertura e o saldo real viram os saldos informados. Faz backup antes e deve ser
+    rodado com o painel (financas serve) parado.
+    """
+    c = container()
+    today = c.clock.today()
+    opening_on, target_on = parse_date(opening, today), parse_date(on, today)
+    targets: list[CalibrationTarget] = []
+    for item in target:
+        name, _, value = item.rpartition("=")
+        if not name or not value:
+            raise DomainError("INVALID_CHOICE")
+        targets.append(CalibrationTarget(find_account(c.uow, name).id, parse_brl(value)))
+    if apply:
+        console.print(f"Backup criado em {c.backup()}.")
+    rows = CalibrateOpeningBalances(c.uow).execute(targets, opening_on, target_on, apply)
+    with c.uow as work:
+        names = {a.id: a.nickname for a in work.accounts.list_all()}
+    table = Table(title=f"Saldo de abertura em {format_date(opening_on)}")
+    for column in (
+        "Conta",
+        "Saldo real",
+        "Lançamentos depois",
+        "Abertura calculada",
+        "Antes",
+        "Removidos",
+    ):
+        table.add_column(column, justify="left" if column == "Conta" else "right")
+    for row in rows:
+        table.add_row(
+            names.get(row.account_id, row.account_id[:8]),
+            format_brl(row.target_cents),
+            format_brl(row.movements_cents),
+            format_brl(row.opening_cents),
+            format_brl(row.previous_opening_cents)
+            if row.previous_opening_cents is not None
+            else "—",
+            ", ".join(format_date(d) for d in row.conflicting_dates) or "—",
+        )
+    console.print(table)
+    console.print(
+        "Saldos gravados."
+        if apply
+        else "Simulação: nada foi alterado. Pare o painel e use --apply."
+    )
 
 
 @balance_app.command("list")

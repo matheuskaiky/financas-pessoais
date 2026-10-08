@@ -319,6 +319,11 @@ ERROR_MESSAGES: dict[str, str] = {
         "Esta categoria é usada pelo próprio sistema (transferências, estornos, “Não "
         "categorizado”, “Outras receitas” e “Rendimentos”) e não pode ser excluída."
     ),
+    "NET_ABOVE_GROSS": "O valor líquido recebido não pode ser maior que o valor resgatado.",
+    "NET_ONLY_FOR_REDEMPTIONS": "O valor líquido só vale para resgates.",
+    "CALIBRATION_DATES_INVALID": (
+        "A data de abertura precisa ser anterior à data do saldo confiável."
+    ),
     "CHOOSE_REPLACEMENT": "Escolha a categoria que vai receber os lançamentos.",
     "CATEGORY_REPLACEMENT_SAME": "Escolha outra categoria para receber os lançamentos.",
     "REPLACEMENT_KIND_MISMATCH": (

@@ -418,3 +418,108 @@ def test_forcing_the_switch_to_notes_keeps_the_account_valuations_as_history(
         force_cleanup=True,
     )
     assert len(uow.anchors.list_for_account(savings.id)) == 1  # nothing was deleted
+
+
+# --- a redemption whose cash is smaller than what left the note (tax, fees) ---
+
+
+def test_split_redemption_derives_the_difference() -> None:
+    from financas.domain.services.investments import split_redemption
+
+    split = split_redemption(10_500, 10_000)
+    assert (split.gross_cents, split.net_cents, split.tax_cents) == (10_500, 10_000, 500)
+    assert split_redemption(10_000, 10_000).tax_cents == 0
+    for gross, net, code in ((10_000, 10_001, "NET_ABOVE_GROSS"), (0, 0, "AMOUNT_NOT_POSITIVE")):
+        with pytest.raises(DomainError) as exc:
+            split_redemption(gross, net)
+        assert exc.value.code == code
+
+
+def redeem_with_tax(uow, broker, checking, cdb, gross, net, **kw):
+    from financas.application.use_cases.investments import (
+        FlowDirection,
+        RegisterInvestmentFlow,
+        RegisterInvestmentFlowCommand,
+    )
+
+    return RegisterInvestmentFlow(uow).execute(
+        RegisterInvestmentFlowCommand(
+            broker.id,
+            FlowDirection.WITHDRAWAL,
+            D(2026, 4, 1),
+            gross,
+            checking.id,
+            holding_id=cdb.id,
+            net_amount_cents=net,
+            tax_description="Imposto",
+            **kw,
+        )
+    )
+
+
+def test_a_taxed_redemption_credits_the_net_and_takes_the_gross_out_of_the_note(
+    uow: MemoryUnitOfWork, checking: Account, broker: Account, cdb: InvestmentHolding
+) -> None:
+    legs = redeem_with_tax(uow, broker, checking, cdb, 10_500, 10_000)
+    assert sorted(leg.amount_cents for leg in legs) == [-10_500 + 500, -500, 10_000]
+    cash = next(leg for leg in legs if leg.account_id == checking.id)
+    assert cash.amount_cents == 10_000  # the checking account gets the net, nothing else
+    left_the_note = sum(leg.amount_cents for leg in legs if leg.account_id == broker.id)
+    assert left_the_note == -10_500  # the whole gross left it
+    tax = next(leg for leg in legs if leg.transfer_id != cash.transfer_id)
+    assert tax.amount_cents == -500 and tax.holding_id == cdb.id and tax.description == "Imposto"
+    assert all(leg.kind is TransactionKind.TRANSFER for leg in legs)  # never income or expense
+    assert (
+        sum(leg.amount_cents for leg in legs if leg.account_id in (broker.id, checking.id))
+        == -500  # the only cents that left the tracked accounts are the tax
+    )
+
+
+def test_a_taxed_redemption_lowers_the_cost_of_the_note_by_the_gross(
+    uow: MemoryUnitOfWork, checking: Account, broker: Account, cdb: InvestmentHolding
+) -> None:
+    RegisterTransfer(uow).execute(
+        RegisterTransferCommand(checking.id, broker.id, D(2026, 3, 1), 50_000, holding_id=cdb.id)
+    )
+    before = series_of(uow, cdb)
+    snap(uow, cdb, D(2026, 3, 31), 160_000)
+    redeem_with_tax(uow, broker, checking, cdb, 10_500, 10_000)
+    snap(uow, cdb, D(2026, 4, 2), 149_500)
+    after = series_of(uow, cdb)
+    assert before.cost_cents is None or after.cost_cents == 150_000 - 10_500
+    assert after.profit_cents == 149_500 - (150_000 - 10_500)
+
+
+def test_the_net_cannot_exceed_the_gross_nor_apply_to_a_contribution(
+    uow: MemoryUnitOfWork, checking: Account, broker: Account, cdb: InvestmentHolding
+) -> None:
+    from financas.application.use_cases.investments import (
+        FlowDirection,
+        RegisterInvestmentFlow,
+        RegisterInvestmentFlowCommand,
+    )
+
+    with pytest.raises(DomainError) as exc:
+        redeem_with_tax(uow, broker, checking, cdb, 10_000, 10_500)
+    assert exc.value.code == "NET_ABOVE_GROSS"
+    with pytest.raises(DomainError) as exc:
+        RegisterInvestmentFlow(uow).execute(
+            RegisterInvestmentFlowCommand(
+                broker.id,
+                FlowDirection.CONTRIBUTION,
+                D(2026, 4, 1),
+                10_000,
+                checking.id,
+                holding_id=cdb.id,
+                net_amount_cents=9_000,
+            )
+        )
+    assert exc.value.code == "NET_ONLY_FOR_REDEMPTIONS"
+    assert not uow.transactions.list_by_account(broker.id)  # nothing was written
+
+
+def test_without_a_difference_there_is_no_tax_leg(
+    uow: MemoryUnitOfWork, checking: Account, broker: Account, cdb: InvestmentHolding
+) -> None:
+    legs = redeem_with_tax(uow, broker, checking, cdb, 10_000, 10_000)
+    assert len(legs) == 2 and {leg.transfer_id for leg in legs} == {legs[0].transfer_id}

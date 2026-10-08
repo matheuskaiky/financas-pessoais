@@ -140,6 +140,7 @@ from financas.domain.models import (
     PaymentMethod,
     RateMode,
     StatementStatus,
+    Transaction,
     TransactionKind,
 )
 from financas.domain.money import YearMonth, format_brl, parse_brl
@@ -428,6 +429,29 @@ def create_app(c: Container) -> FastAPI:
             if value:
                 kept[key] = value
         return kept
+
+    def without_hiding_filters(kept: dict[str, str], entry: Transaction) -> dict[str, str]:
+        """The filters to keep after saving ``entry``: if they would hide the new row, none.
+
+        The page lands on the new row (scroll and pulse); a row hidden by an active filter would
+        leave the user looking at a list that seems not to have changed."""
+        names = ("account", "category", "kind", "q", "method")
+        if not any(kept.get(n) for n in names):
+            return kept
+        data = lookups()
+        cards = {a.id for a in data["accounts"] if a.kind is AccountKind.CREDIT_CARD}  # type: ignore[attr-defined]
+        shown = filter_rows(
+            [entry],
+            account_ids=split_ids_param(kept.get("account", "")),
+            category_ids=split_ids_param(kept.get("category", "")),
+            kind=kept.get("kind", ""),
+            text=normalize_search(kept.get("q", "")),
+            uncategorized_category_id=next(
+                (x.id for x in data["categories"] if x.slug == "uncategorized"), None
+            ),
+        )
+        shown = filter_by_method(shown, kept.get("method", ""), cards)
+        return kept if shown else {k: v for k, v in kept.items() if k not in names}
 
     def check_transfer_holding(
         from_id: str | None, to_id: str | None, holding_id: str | None
@@ -991,6 +1015,7 @@ def create_app(c: Container) -> FastAPI:
             )
         # go to the month of the new entry (not the one the list was showing) and to its row:
         # the fragment is read by app.js, which scrolls to it and pulses it
+        kept = without_hiding_filters(kept, created)
         if kept.get("month") == "all":  # a year view stays a year view (of the entry's year)
             kept["year"] = str(created.posted_on.year)
         else:
@@ -1815,6 +1840,7 @@ def create_app(c: Container) -> FastAPI:
         holding_id: Annotated[str, Form()] = "",
         target: Annotated[str, Form()] = "",
         other_account_id: Annotated[str, Form()] = "",
+        net_amount: Annotated[str, Form()] = "",
     ):
         """``target`` is ``a:<account id>`` (account level) or ``h:<holding id>`` (one holding)."""
         try:
@@ -1834,6 +1860,8 @@ def create_app(c: Container) -> FastAPI:
                     parse_brl(amount),
                     other_account_id or None,
                     holding_id=holding_id or None,
+                    net_amount_cents=parse_brl(net_amount) if net_amount.strip() else None,
+                    tax_description="Imposto e taxas do resgate",
                 )
             )
         except DomainError as error:

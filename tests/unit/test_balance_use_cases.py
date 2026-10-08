@@ -1,5 +1,7 @@
 import datetime as dt
 
+import pytest
+
 from fakes import MemoryUnitOfWork
 from financas.application.queries.balances import ListAccountBalances
 from financas.application.use_cases.balances import RecordBalance, RecordBalanceCommand
@@ -9,6 +11,7 @@ from financas.application.use_cases.transactions import (
     RegisterTransfer,
     RegisterTransferCommand,
 )
+from financas.domain.errors import DomainError
 from financas.domain.models import Account, TransactionKind
 
 D = dt.date
@@ -76,3 +79,92 @@ def test_list_balances_marks_missing_anchor_as_unavailable(
     assert rows[checking.id].last_anchor_date == D(2026, 7, 1)
     assert rows[savings.id].balance_cents is None
     assert rows[savings.id].last_anchor_date is None
+
+
+# --- calibrating the opening balance from one trusted balance ---
+
+
+def _calibration_setup(uow, checking):
+    from financas.application.use_cases.balances import RecordBalance, RecordBalanceCommand
+    from financas.application.use_cases.transactions import (
+        RegisterTransaction,
+        RegisterTransactionCommand,
+    )
+    from financas.domain.models import TransactionKind
+
+    D = dt.date
+    RecordBalance(uow).execute(RecordBalanceCommand(checking.id, D(2026, 1, 1), 0))
+    RecordBalance(uow).execute(RecordBalanceCommand(checking.id, D(2026, 5, 1), 0))  # the conflict
+    for day, kind, cents in (
+        (D(2026, 1, 1), TransactionKind.INCOME, 777),  # on the opening date: inside the opening
+        (D(2026, 3, 10), TransactionKind.INCOME, 300_000),
+        (D(2026, 7, 23), TransactionKind.EXPENSE, 120_000),
+        (D(2026, 10, 8), TransactionKind.EXPENSE, 5_000),  # on the target date: counts
+        (D(2026, 10, 9), TransactionKind.EXPENSE, 9_999),  # after: never counts
+    ):
+        RegisterTransaction(uow).execute(
+            RegisterTransactionCommand(checking.id, day, kind, cents, "x")
+        )
+
+
+def test_the_opening_balance_makes_the_records_land_on_the_trusted_balance(uow, checking) -> None:
+    from financas.application.use_cases.balances import (
+        CalibrateOpeningBalances,
+        CalibrationTarget,
+    )
+    from financas.domain.services.balances import AnchorPoint, balance_on
+
+    D = dt.date
+    _calibration_setup(uow, checking)
+    (row,) = CalibrateOpeningBalances(uow).execute(
+        [CalibrationTarget(checking.id, 4_486)], D(2026, 1, 1), D(2026, 10, 8), apply=True
+    )
+    # movements after 01/01 up to 10/08: +300.000 - 120.000 - 5.000 = 175.000
+    assert (row.movements_cents, row.opening_cents) == (175_000, 4_486 - 175_000)
+    assert row.conflicting_dates == (D(2026, 5, 1),) and row.previous_opening_cents == 0
+    anchors = {a.on_date: a.balance_cents for a in uow.anchors.list_for_account(checking.id)}
+    assert anchors == {
+        D(2026, 1, 1): 4_486 - 175_000,
+        D(2026, 10, 8): 4_486,
+    }  # the 05/01 zero is gone
+    points = [AnchorPoint(d, b) for d, b in anchors.items()]
+    movements = uow.transactions.movements(checking.id)
+    assert balance_on(points, movements, D(2026, 10, 8)) == 4_486  # exactly the real balance
+    assert balance_on(points, movements, D(2026, 7, 23)) == 4_486 - 175_000 + 300_000 - 120_000
+
+
+def test_a_dry_run_changes_nothing(uow, checking) -> None:
+    from financas.application.use_cases.balances import (
+        CalibrateOpeningBalances,
+        CalibrationTarget,
+    )
+
+    D = dt.date
+    _calibration_setup(uow, checking)
+    before = [(a.on_date, a.balance_cents) for a in uow.anchors.list_for_account(checking.id)]
+    (row,) = CalibrateOpeningBalances(uow).execute(
+        [CalibrationTarget(checking.id, 4_486)], D(2026, 1, 1), D(2026, 10, 8)
+    )
+    assert row.conflicting_dates == (D(2026, 5, 1),)
+    assert [
+        (a.on_date, a.balance_cents) for a in uow.anchors.list_for_account(checking.id)
+    ] == before
+
+
+def test_calibration_refuses_cards_holdings_accounts_and_bad_dates(uow, card, checking) -> None:
+    from financas.application.use_cases.balances import (
+        CalibrateOpeningBalances,
+        CalibrationTarget,
+    )
+
+    D = dt.date
+    with pytest.raises(DomainError) as exc:
+        CalibrateOpeningBalances(uow).execute(
+            [CalibrationTarget(card.id, 1)], D(2026, 1, 1), D(2026, 10, 8)
+        )
+    assert exc.value.code == "BALANCE_NOT_FOR_CARDS"
+    with pytest.raises(DomainError) as exc:
+        CalibrateOpeningBalances(uow).execute(
+            [CalibrationTarget(checking.id, 1)], D(2026, 10, 8), D(2026, 1, 1)
+        )
+    assert exc.value.code == "CALIBRATION_DATES_INVALID"

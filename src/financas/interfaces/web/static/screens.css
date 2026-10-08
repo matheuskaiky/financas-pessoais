@@ -1,9 +1,11 @@
+/* The list sizes its own rows: the wide grid needs ~690 px, and beside the quick panel the list is narrower than that at any viewport. */
+.list-box { container: entries / inline-size; }
 /* Design v3, existing screens (work package 3): Lançamentos, Cartões, Compra parcelada, Investimentos, Orçamento,
    Contas, Categorias, Patrimônio, Recorrentes, Fluxo, Mais, Diagnóstico and the error pages.
    Loaded after app.css; every selector here belongs to those pages. Values come from docs/design-v3. */
 
 /* ---- shared pieces ---- */
-.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line-2);
+.icon-btn { padding: 0; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line-2);
   background: var(--solid-1); color: var(--head); text-decoration: none; flex: none; }
 .icon-btn:hover { border-color: rgba(10, 46, 36, .32); background: var(--solid-1); color: var(--head); box-shadow: var(--sh-1); }
 .month-switch { gap: 6px; }
@@ -25,7 +27,8 @@
 .search-box { position: relative; display: block; }
 .search-box svg { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--soft); pointer-events: none; }
 .search-box input { padding-left: 40px; }
-@media (max-width: 1099px) { .filter-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); } .filter-bar .f-search { grid-column: 1 / -1; } .filter-bar > button { grid-column: 1 / -1; } }
+@media (max-width: 1439px) { .filter-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); } .filter-bar .f-search { grid-column: 1 / -1; } }
+@media (max-width: 1099px) { .filter-bar > button { grid-column: 1 / -1; } }
 @media (max-width: 699px) { .filter-bar { grid-template-columns: 1fr 1fr; } .filter-bar .field:nth-child(5) { grid-column: 1 / -1; } }
 .statstrip.totals { grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.1fr); }
 .statstrip.totals > div { padding: 18px 24px; }
@@ -50,8 +53,8 @@
 .entry { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "desc desc amt" "cat acct act"; gap: 2px 12px; padding: 12px 18px; }
 .entry .c-act { align-self: center; justify-self: end; }
 .entry .c-act button.link { min-height: 36px; }
-@media (min-width: 700px) {
-  .rowhead.entry-head, .entry { grid-template-columns: minmax(180px, 1.4fr) minmax(130px, 1fr) minmax(120px, .9fr) 120px 64px; grid-template-areas: none; padding: 14px 24px; gap: 14px; }
+@container entries (min-width: 700px) {
+  .rowhead.entry-head, .entry { grid-template-columns: minmax(150px, 1.4fr) minmax(110px, 1fr) minmax(100px, .9fr) 110px 64px; grid-template-areas: none; padding: 14px 24px; gap: 14px; }
   .entry .c-act button.link { opacity: .0; } .entry:hover .c-act button.link, .entry:focus-within .c-act button.link { opacity: 1; }
   .entry .c-acct { text-align: left; }
 }
@@ -294,9 +297,9 @@ details.pay-box, .panel details { min-width: 0; }
 .inst-list li { flex-wrap: wrap; align-items: center; }
 .accounts-table td.balance strong { font: 400 20px var(--serif); letter-spacing: -.01em; color: var(--head); }
 .accounts-table td.balance strong.neg { color: var(--neg); }
-.balance-form { flex-wrap: nowrap; gap: 8px; }
-.balance-form input[type=date] { min-width: 150px; }
-.balance-form .money-field input { min-width: 110px; }
+.balance-form { flex-wrap: wrap; gap: 8px; min-width: 230px; }
+.balance-form input[type=date] { min-width: 140px; flex: 1 1 140px; }
+.balance-form .money-field { flex: 1 1 120px; } .balance-form .money-field input { min-width: 90px; }
 .balance-form button { min-height: 46px; padding: 0 16px; }
 .row-actions { white-space: nowrap; }
 .row-actions form { display: block; }
@@ -407,8 +410,8 @@ tr.editing td { background: var(--fill-1, var(--solid-1)); }
 
 .entry .c-act { display: flex; gap: 4px; align-items: center; }
 .entry .c-act button.link.edit:hover, .entry:hover .c-act button.link.edit, .entry:focus-within .c-act button.link.edit { color: var(--forest); }
-@media (min-width: 700px) {
-  .rowhead.entry-head, .entry { grid-template-columns: minmax(180px, 1.4fr) minmax(130px, 1fr) minmax(120px, .9fr) 120px 128px; }
+@container entries (min-width: 700px) {
+  .rowhead.entry-head, .entry { grid-template-columns: minmax(150px, 1.4fr) minmax(110px, 1fr) minmax(100px, .9fr) 110px 112px; }
 }
 .entry.editing { display: block; padding: 16px 18px; background: var(--fill-1, var(--solid-1)); }
 .edit-body { display: flex; flex-direction: column; gap: 14px; }
@@ -763,3 +766,17 @@ button.icon-btn.mini:is(.row-edit, .card-rename):hover, button.icon-btn.mini:is(
 .multi-group legend { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-secondary); padding: 0; }
 .month-divider { position: sticky; top: 0; z-index: 2; padding: 10px 24px; font-weight: 600; background: var(--fill-1, rgba(15, 92, 69, .08)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .period-pill[aria-current="true"] { border-color: var(--accent, #0F5C45); font-weight: 600; }
+
+/* Categories table: the group select keeps a readable width; inline forms sit on one line */
+.rtable td select { min-width: 9.5rem; }
+.inline-form { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 0; }
+.inline-form button.link { min-height: 36px; }
+.rtable td:first-child .icon-btn.mini { margin-left: 8px; }
+
+/* Totals strip beside the quick panel: three figures, the note on its own row (the year totals are wide) */
+@media (min-width: 1100px) and (max-width: 1699px) {
+  .statstrip.totals { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .statstrip.totals .note { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }
+  .statstrip.totals .note small { max-width: none; }
+  .statstrip.totals .fig { font-size: 28px; }
+}

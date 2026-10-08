@@ -16,17 +16,21 @@ def balance_on(
     movements: Iterable[tuple[dt.date, int]],
     day: dt.date,
 ) -> int | None:
-    """Nearest anchor ± the movements between it and ``day``; ``None`` without any anchor.
+    """The balance at the end of ``day``, rolled forward from the latest anchor on or before it.
 
-    An anchor is the balance at the end of its date: movements dated on it are already inside.
-    A tie between two anchors goes to the earlier one.
+    An anchor is the balance at the end of its date: movements dated on it are already inside, and
+    only movements after it (up to ``day``) are added. An anchor dated AFTER ``day`` never
+    reaches back: a balance informed in October must not rewrite July. Only when ``day`` is before
+    the very first anchor is that first anchor walked backwards (the best the system can know).
+    ``None`` without any anchor.
     """
-    nearest = min(anchors, key=lambda a: (abs((a.on_date - day).days), a.on_date), default=None)
-    if nearest is None:
+    points = sorted(anchors, key=lambda a: a.on_date)
+    if not points:
         return None
     moves = list(movements)
-    if nearest.on_date <= day:
-        delta = sum(c for d, c in moves if nearest.on_date < d <= day)
-        return nearest.balance_cents + delta
-    delta = sum(c for d, c in moves if day < d <= nearest.on_date)
-    return nearest.balance_cents - delta
+    before = [a for a in points if a.on_date <= day]
+    if before:
+        base = before[-1]
+        return base.balance_cents + sum(c for d, c in moves if base.on_date < d <= day)
+    first = points[0]
+    return first.balance_cents - sum(c for d, c in moves if day < d <= first.on_date)

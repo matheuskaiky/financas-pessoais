@@ -184,28 +184,39 @@ def test_a_new_entry_returns_to_the_same_month_and_filters(
     assert hidden
     query = hidden.group(1).replace("&amp;", "&")
     assert "month=2026-09" in query and "method=cartao_credito" in query and "q=fone" in query
+    form = {
+        "kind": "expense",
+        "date": "2026-09-10",
+        "amount": "12,00",
+        "account_id": checking,
+        "payment_method": "pix",
+    }
+    # a row the filters still show: they all travel back, and only known keys do
+    shown_query = query.replace("method=cartao_credito", "method=pix")
     done = client.post(
         "/entries",
         data={
-            "kind": "expense",
-            "date": "2026-09-10",
-            "amount": "12,00",
-            "description": "Café",
-            "account_id": checking,
-            "payment_method": "pix",
-            "return_query": query + "&evil=1&method=cheque",
+            **form,
+            "description": "Fone novo",
+            "return_query": shown_query + "&evil=1&method=cheque",
         },
     )
     assert done.status_code == 303
     location = done.headers["location"]
     assert location.startswith("/entries?") and "ok=entry" in location
-    assert (
-        "month=2026-09" in location and "method=cartao_credito" in location and "q=fone" in location
-    )
+    assert "month=2026-09" in location and "method=pix" in location and "q=fone" in location
     assert "evil" not in location and "cheque" not in location  # only known, valid keys
     assert (
         "Novo lançamento" in client.get(location).text and client.get(location).status_code == 200
     )
+    # a row the filters would hide: the month stays, the filters go (the user sees the new row)
+    hidden_row = client.post(
+        "/entries", data={**form, "description": "Café", "return_query": query}
+    )
+    assert hidden_row.status_code == 303
+    where = hidden_row.headers["location"]
+    assert "month=2026-09" in where and "ok=entry" in where
+    assert "q=fone" not in where and "method=" not in where
 
 
 def test_a_failed_submission_keeps_the_filters_on_the_page(

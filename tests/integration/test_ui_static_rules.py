@@ -78,3 +78,17 @@ def test_the_quick_panel_css_bounds_the_panel_and_contains_its_scroll() -> None:
     assert "max-height: calc(100dvh" in block and "scrollbar-gutter: stable" in block
     assert "scrollbar-width: thin" in block and "-webkit-overflow-scrolling: touch" in block
     assert ".quick .mobile-save { position: sticky" in block  # the save button stays in view
+
+
+def test_the_entries_list_sizes_its_rows_by_its_own_width_not_the_viewport() -> None:
+    screens, app = css("screens.css"), css("app.css")
+    assert ".list-box { container: entries / inline-size; }" in screens
+    assert "@container entries (min-width: 700px)" in screens and "@container entries" in app
+    wide = screens[screens.index("@container entries") :]
+    assert "minmax(150px, 1.4fr)" in wide  # the columns fit the threshold they are gated by
+
+
+def test_icon_buttons_and_row_delete_links_are_not_swallowed_by_generic_button_rules() -> None:
+    # a 36 px box has no room for the generic 20 px button padding
+    assert re.search(r"\.icon-btn \{ padding: 0;", css("screens.css"))
+    assert re.search(r"button\.link\.danger \{[^}]*background: none", css("app.css"))
