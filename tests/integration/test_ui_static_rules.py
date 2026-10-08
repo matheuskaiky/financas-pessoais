@@ -69,3 +69,12 @@ def test_opening_marker_is_released_by_the_animation_events() -> None:
     script = css("fp-ui.js")
     for needle in ("data-opening", "animationend", "transitionend", "OPENING_FALLBACK_MS"):
         assert needle in script
+
+
+def test_the_quick_panel_css_bounds_the_panel_and_contains_its_scroll() -> None:
+    sheet = css("screens.css")
+    block = sheet[sheet.index("Quick entry panel: its own scroll context") :]
+    assert "overscroll-behavior: contain" in block and "overflow-y: auto" in block
+    assert "max-height: calc(100dvh" in block and "scrollbar-gutter: stable" in block
+    assert "scrollbar-width: thin" in block and "-webkit-overflow-scrolling: touch" in block
+    assert ".quick .mobile-save { position: sticky" in block  # the save button stays in view

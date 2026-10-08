@@ -128,3 +128,18 @@ def test_color_picker_degrades_without_the_eyedropper_api() -> None:
     assert "DONE 0" in report and "PASS without EyeDropper the button stays hidden" in report, (
         report
     )
+
+
+@pytest.mark.skipif(browser_command() is None, reason="no headless Chromium/Edge installed")
+def test_quick_panel_is_pinned_and_scrolls_on_its_own() -> None:
+    report = run_harness("tests/js/quick_panel_scroll_harness.html", "--window-size=1280,800")
+    failures = [line for line in report.splitlines() if line.startswith("FAIL")]
+    assert not failures and "DONE 0" in report, report
+    for name in (
+        "the panel is sticky",
+        "scroll does not chain into the feed",
+        "the panel stays pinned near the top of the viewport",
+        "the save button is still in view while the page is far down",
+        "the last field is reachable inside the panel",
+    ):
+        assert f"PASS {name}" in report, name

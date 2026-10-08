@@ -737,3 +737,17 @@ button.icon-btn.mini:is(.row-edit, .card-rename):hover, button.icon-btn.mini:is(
 .radio-stack { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .edit-actions .danger, button.danger { background: var(--neg-fg, #8F2A39); color: #fff; }
 .badge-uncategorized { background: transparent; color: var(--text-secondary); border: 1px dashed var(--line); border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+
+/* Quick entry panel: its own scroll context. On wide screens it stays pinned in the viewport, never
+   taller than it, scrolls on its own (the wheel never chains into the long feed) and keeps the save
+   button in sight. Below 1100 px it is the full-screen sheet (:target), with the same containment. */
+.quick { --quick-top: 16px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; overscroll-behavior: contain; }
+.quick::-webkit-scrollbar { width: 8px; }
+.quick::-webkit-scrollbar-thumb { background: var(--line); border-radius: 8px; }
+@media (min-width: 1100px) {
+  .quick { top: var(--quick-top); max-height: calc(100vh - 2 * var(--quick-top)); max-height: calc(100dvh - 2 * var(--quick-top)); overflow-y: auto; scrollbar-gutter: stable; }
+  .quick .mobile-save { position: sticky; bottom: calc(-1 * 28px); margin-bottom: -28px; padding: 12px 0 28px; background: var(--solid-1); border-top: 1px solid var(--line-soft); z-index: 2; }
+}
+@media (max-width: 1099px) {
+  .quick:target { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+}

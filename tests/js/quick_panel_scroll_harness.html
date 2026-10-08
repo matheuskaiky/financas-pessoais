@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Quick panel: its own scroll context (screens.css)</title>
+<link rel="stylesheet" href="../../src/financas/interfaces/web/static/tokens.css">
+<link rel="stylesheet" href="../../src/financas/interfaces/web/static/app.css">
+<link rel="stylesheet" href="../../src/financas/interfaces/web/static/screens.css">
+<style>body { margin: 0; } .feed-row { height: 56px; border-bottom: 1px solid #ddd; }</style>
+</head>
+<body>
+<div class="cols entries">
+  <div id="feed"></div>
+  <aside id="form" class="panel quick">
+    <header class="quick-head"><h2>Lançamento rápido</h2></header>
+    <form class="quick-form" onsubmit="return false">
+      <input type="radio" name="kind" value="expense" checked>
+      <div id="fields"></div>
+      <div class="mobile-save"><button type="submit" id="save">Salvar lançamento</button></div>
+    </form>
+  </aside>
+</div>
+<pre id="out">running</pre>
+<script>
+document.getElementById("feed").innerHTML = Array.from({ length: 120 }, (_, i) => '<div class="feed-row">Lançamento ' + i + '</div>').join("");
+document.getElementById("fields").innerHTML = Array.from({ length: 22 }, (_, i) => '<label class="field"><span>Campo ' + i + '</span><input type="text" id="f' + i + '"></label>').join("");
+window.addEventListener("load", () => {
+  const results = [];
+  const check = (name, got, want) => results.push((got === want ? "PASS " : "FAIL ") + name + (got === want ? "" : " :: got " + JSON.stringify(got) + " want " + JSON.stringify(want)));
+  const panel = document.getElementById("form"), save = document.getElementById("save");
+  const css = getComputedStyle(panel);
+  check("the panel is sticky", css.position, "sticky");
+  check("it scrolls on its own", css.overflowY, "auto");
+  check("scroll does not chain into the feed", css.overscrollBehaviorY, "contain");
+  check("it is no taller than the viewport", panel.getBoundingClientRect().height <= window.innerHeight - 31, true);
+  check("its content is taller than the panel (so it needs its own scroll)", panel.scrollHeight > panel.clientHeight, true);
+  check("the save button is visible at the start", save.getBoundingClientRect().bottom <= window.innerHeight, true);
+  window.scrollTo(0, 3000);
+  setTimeout(() => {
+    const top = panel.getBoundingClientRect();
+    check("the page really scrolled", window.scrollY > 1000, true);
+    check("the panel stays pinned near the top of the viewport", Math.abs(top.top - 16) <= 2, true);
+    check("and still fits the viewport", top.bottom <= window.innerHeight, true);
+    check("the save button is still in view while the page is far down", save.getBoundingClientRect().bottom <= window.innerHeight, true);
+    const before = window.scrollY;
+    panel.scrollTop = panel.scrollHeight;
+    const last = document.getElementById("f21").getBoundingClientRect();
+    check("the last field is reachable inside the panel", last.bottom <= window.innerHeight && last.top >= 0, true);
+    check("scrolling the panel did not move the page", window.scrollY, before);
+    const failed = results.filter((r) => r.startsWith("FAIL")).length;
+    document.getElementById("out").textContent = results.join("\n") + "\nDONE " + failed;
+  }, 150);
+});
+</script>
+</body>
+</html>
