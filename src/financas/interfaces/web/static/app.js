@@ -581,3 +581,41 @@ document.body.addEventListener("fp:notice", function (event) {
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", reveal);
   else reveal();
 })();
+
+
+// Multi-select filters of /entries (accounts, categories): check several, and the list updates when the
+// dropdown closes (click away, Esc or "Aplicar"), not at every tick. "Selecionar todas" / "Limpar" help.
+(function () {
+  "use strict";
+  var dirty = new WeakSet();
+  function panelOf(button) { return button.closest("[data-multi-filter]"); }
+  document.addEventListener("change", function (event) {
+    var box = event.target instanceof Element ? event.target.closest("[data-multi-filter] input[type=checkbox]") : null;
+    if (box) dirty.add(panelOf(box));
+  });
+  document.addEventListener("click", function (event) {
+    var target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    var all = target.closest("[data-multi-all]"), none = target.closest("[data-multi-none]");
+    if (all || none) {
+      var group = panelOf(all || none);
+      group.querySelectorAll("input[type=checkbox]").forEach(function (box) { box.checked = Boolean(all); });
+      dirty.add(group);
+      return;
+    }
+    // clicking elsewhere closes the open dropdowns, which applies a changed selection
+    document.querySelectorAll("[data-multi-filter][open]").forEach(function (group) {
+      if (!group.contains(target)) group.open = false;
+    });
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") return;
+    document.querySelectorAll("[data-multi-filter][open]").forEach(function (group) { group.open = false; });
+  });
+  document.addEventListener("toggle", function (event) {
+    var group = event.target instanceof Element && event.target.matches("[data-multi-filter]") ? event.target : null;
+    if (!group || group.open || !dirty.has(group) || !group.closest("form")) return;
+    dirty.delete(group);
+    group.closest("form").requestSubmit();
+  }, true);
+})();

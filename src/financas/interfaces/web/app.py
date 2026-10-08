@@ -25,7 +25,14 @@ from financas.application.queries.cards import (
     StatementView,
 )
 from financas.application.queries.day_balances import GetDayBalances
-from financas.application.queries.entries import day_totals, filter_by_method, parse_method_filter
+from financas.application.queries.entries import (
+    UNCATEGORIZED_TOKEN,
+    day_totals,
+    filter_by_method,
+    filter_rows,
+    month_totals,
+    parse_method_filter,
+)
 from financas.application.queries.investments import (
     GetCapitalOverview,
     GetFixedIncomeOverview,
@@ -133,13 +140,12 @@ from financas.domain.models import (
     PaymentMethod,
     RateMode,
     StatementStatus,
-    Transaction,
     TransactionKind,
 )
 from financas.domain.money import YearMonth, format_brl, parse_brl
 from financas.domain.rules import validate_group_kind
 from financas.domain.services.images import MAX_IMAGE_BYTES, detect_image_type
-from financas.domain.services.splits import allocations, split_ids
+from financas.domain.services.splits import split_ids
 from financas.domain.services.text import normalize_search
 from financas.interfaces import appearance, messages
 from financas.interfaces.formatting import (
@@ -404,17 +410,19 @@ def create_app(c: Container) -> FastAPI:
         """The month and filters the entries list was showing (a form's hidden ``return_query``).
 
         Only known keys with non-empty, valid values survive: it is echoed into a redirect."""
-        wanted = {"month", "account", "kind", "category", "q", "method"}
+        wanted = {"month", "year", "account", "kind", "category", "q", "method"}
         kept: dict[str, str] = {}
-        for key, value in parse_qsl(text.lstrip("?")[:2_000]):
-            value = value.strip()[:200]
+        for key, value in parse_qsl(text.lstrip("?")[:4_000]):
+            value = value.strip()[: 1_800 if key in {"account", "category"} else 200]
             if key not in wanted or not value:
                 continue
-            if key == "month":
+            if key == "month" and value != "all":
                 try:
                     value = str(YearMonth.parse(value))
                 except DomainError:
                     continue
+            if key == "year" and not re.fullmatch(r"\d{4}", value):
+                continue
             if key == "method":
                 value = parse_method_filter(value)
             if value:
@@ -547,6 +555,21 @@ def create_app(c: Container) -> FastAPI:
 
     PAGE_SIZE = 50
 
+    def multi_param(request: Request, *names: str) -> str:
+        """Repeated (or comma-joined) values of a query parameter as one ``a,b,c`` string, in
+        order and without duplicates; the ids and the token never contain a comma."""
+        seen: list[str] = []
+        for name in names:
+            for raw in request.query_params.getlist(name):
+                for part in raw.split(","):
+                    part = part.strip()[:64]
+                    if part and part not in seen:
+                        seen.append(part)
+        return ",".join(seen[:50])
+
+    def split_ids_param(text: str) -> list[str]:
+        return [part for part in text.split(",") if part]
+
     def entries_context(
         month: str | None,
         filters: dict[str, str],
@@ -554,12 +577,18 @@ def create_app(c: Container) -> FastAPI:
         limit: int = PAGE_SIZE,
         items: list[dict[str, str]] | None = None,
         focus: str = "",
+        year: int | None = None,
     ) -> dict[str, object]:
+        # the whole year ("Ano inteiro"): ``month=all`` (or only a year); else one month
+        annual = month == "all" or (not month and year is not None)
+        chosen_year = year if year and 1900 <= year <= 9999 else today().year
         try:
-            ym = YearMonth.parse(month) if month else YearMonth.from_date(today())
+            ym = YearMonth.parse(month) if month and not annual else YearMonth.from_date(today())
         except DomainError:
             ym = YearMonth.from_date(today())
-        period = Period.month(ym)
+        if annual:
+            ym = YearMonth(chosen_year, 12 if chosen_year != today().year else today().month)
+        period = Period.year(chosen_year) if annual else Period.month(ym)
         data = lookups()
         categories = {x.id: x for x in data["categories"]}
         with c.uow as work:
@@ -581,34 +610,27 @@ def create_app(c: Container) -> FastAPI:
             [*plain_rows, *plan_rows], key=lambda t: t.posted_on, reverse=True
         )  # stable: the order inside a day is kept
 
-        def category_matches(t: Transaction) -> bool:
-            plan_purchase = plan_by_anchor.get(t.id)
-            if plan_purchase is not None:
-                return filters["category"] in plan_purchase.category_ids
-            # an itemized entry matches the category of the entry or of any of its items
-            return (
-                filters["category"] in {cid for cid, _ in allocations(t, splits)}
-                or t.category_id == filters["category"]
-            )
-
-        rows = [
-            t
-            for t in month_rows
-            if (not filters.get("account") or t.account_id == filters["account"])
-            and (not filters.get("kind") or t.kind.value == filters["kind"])
-            and (not filters.get("category") or category_matches(t))
-            and (
-                not wanted
-                or wanted in t.description_search
-                or wanted in normalize_search(t.merchant or "")
-            )
-        ]
+        account_ids = split_ids_param(filters.get("account", ""))
+        category_ids = split_ids_param(filters.get("category", ""))
+        rows = filter_rows(
+            month_rows,
+            account_ids=account_ids,
+            category_ids=category_ids,
+            kind=filters.get("kind", ""),
+            text=wanted,
+            splits=splits,
+            plan_category_ids={anchor: pp.category_ids for anchor, pp in plan_by_anchor.items()},
+            uncategorized_category_id=next(
+                (x.id for x in data["categories"] if x.slug == "uncategorized"), None
+            ),
+        )
         rows = filter_by_method(
             rows,
             filters.get("method", ""),
             {a.id for a in data["accounts"] if a.kind is AccountKind.CREDIT_CARD},  # type: ignore[attr-defined]
         )
         summary = GetSummary(c.uow).execute(period)  # card entries count in the statement month
+        month_stats = month_totals(rows, {x.id for x in data["categories"] if x.is_neutral}, splits)
         if focus:  # a row just created: make sure its page of the list is the one shown
             at = next((i for i, t in enumerate(rows) if t.id == focus), None)
             if at is not None and at >= limit:
@@ -620,7 +642,7 @@ def create_app(c: Container) -> FastAPI:
         day_summaries = day_totals(rows, neutral_ids, splits)
         # the running balance at the end of each day: all checking accounts, or the filtered one
         day_balances = GetDayBalances(c.uow).execute(
-            {t.posted_on for t in rows}, filters.get("account") or None
+            {t.posted_on for t in rows}, account_ids or None
         )
         accounts = data["accounts"]
         entry_accounts = [
@@ -660,14 +682,38 @@ def create_app(c: Container) -> FastAPI:
             "month_count": len(month_rows),
             "next_limit": limit + PAGE_SIZE,
             "summary": summary,
-            "month_value": str(ym),
+            "annual": annual,
+            "year_value": chosen_year if annual else ym.year,
+            "month_stats": {
+                str(m): {"label": format_month_long(m), "stat": s} for m, s in month_stats.items()
+            },
+            "category_groups": list(CategoryGroup),
+            # "month=2026-10" or "month=all&year=2026": the period every link and form carries
+            "period_qs": f"month=all&year={chosen_year}" if annual else f"month={ym}",
+            "month_value": "all" if annual else str(ym),
             # what the quick form sends back, so a new entry returns to the same month and filters
             "return_query": urlencode(
-                {"month": str(ym), **{k: v for k, v in filters.items() if v}}
+                {
+                    **({"month": "all", "year": chosen_year} if annual else {"month": str(ym)}),
+                    **{k: v for k, v in filters.items() if v},
+                }
             ),
-            "month_label": format_month_long(ym),
-            "prev_month": str(ym.add_months(-1)),
-            "next_month": str(ym.add_months(1)),
+            "month_label": f"Ano {chosen_year}" if annual else format_month_long(ym),
+            "prev_period_qs": f"month=all&year={chosen_year - 1}"
+            if annual
+            else f"month={ym.add_months(-1)}",
+            "next_period_qs": f"month=all&year={chosen_year + 1}"
+            if annual
+            else f"month={ym.add_months(1)}",
+            "year_period_qs": f"month=all&year={ym.year}",
+            "month_period_qs": f"month={chosen_year}-{today().month:02d}"
+            if annual and chosen_year != today().year
+            else f"month={YearMonth.from_date(today())}"
+            if annual
+            else f"month={ym}",
+            "selected_accounts": account_ids,
+            "selected_categories": category_ids,
+            "uncategorized_token": UNCATEGORIZED_TOKEN,
             "filters": filters,
             "entry_accounts": entry_accounts,
             "transfer_accounts": transfer_accounts,
@@ -725,18 +771,19 @@ def create_app(c: Container) -> FastAPI:
     def entries(
         request: Request,
         month: str | None = None,
-        account: str = "",
+        year: str = "",
         kind: str = "",
-        category: str = "",
         q: str = "",
         limit: str = "",
         method: str = "",
         focus: str = "",
     ):
+        # accounts and categories take several values: ?account=a&account=b (also account_id /
+        # category_id, or comma-joined); combined with OR inside one filter and AND across filters
         filters = {
-            "account": account,
+            "account": multi_param(request, "account", "account_id"),
             "kind": kind,
-            "category": category,
+            "category": multi_param(request, "category", "category_id"),
             "q": q,
             "method": parse_method_filter(method),
         }
@@ -751,7 +798,12 @@ def create_app(c: Container) -> FastAPI:
             request,
             "entries.html",
             entries_context(
-                month, filters, prefill, limit=_opt_int(limit) or PAGE_SIZE, focus=focus[:64]
+                month,
+                filters,
+                prefill,
+                limit=_opt_int(limit) or PAGE_SIZE,
+                focus=focus[:64],
+                year=_opt_int(year),
             ),
         )
 
@@ -894,7 +946,10 @@ def create_app(c: Container) -> FastAPI:
                         holding_id=holding,
                     )
                 )
-                kept["month"] = str(YearMonth.from_date(legs[0].posted_on))
+                if kept.get("month") == "all":
+                    kept["year"] = str(legs[0].posted_on.year)
+                else:
+                    kept["month"] = str(YearMonth.from_date(legs[0].posted_on))
                 moved = back("/entries", "transfer", **kept, focus=legs[0].id)
                 moved.headers["location"] += f"#entry-{legs[0].id}"
                 return moved
@@ -930,12 +985,16 @@ def create_app(c: Container) -> FastAPI:
                     },
                     form,
                     items=typed if splits_present else None,
+                    year=_opt_int(kept.get("year")),
                 ),
                 error=error,
             )
         # go to the month of the new entry (not the one the list was showing) and to its row:
         # the fragment is read by app.js, which scrolls to it and pulses it
-        kept["month"] = str(YearMonth.from_date(created.posted_on))
+        if kept.get("month") == "all":  # a year view stays a year view (of the entry's year)
+            kept["year"] = str(created.posted_on.year)
+        else:
+            kept["month"] = str(YearMonth.from_date(created.posted_on))
         landing = back("/entries", "entry", **kept, focus=created.id)
         landing.headers["location"] += f"#entry-{created.id}"
         return landing

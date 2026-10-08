@@ -4,23 +4,25 @@
 {% from "_selection.html" import sel_toolbar, sel_dock %}
 {% block title %}Lançamentos{% endblock %}
 {% macro filter_url(extra) -%}
-/entries?month={{ month_value }}{% for k, v in filters.items() if v and k not in extra %}&{{ k }}={{ v|urlencode }}{% endfor %}{% for k, v in extra.items() if v %}&{{ k }}={{ v|urlencode }}{% endfor %}
+/entries?{{ period_qs }}{% for k, v in filters.items() if v and k not in extra %}&{{ k }}={{ v|urlencode }}{% endfor %}{% for k, v in extra.items() if v %}&{{ k }}={{ v|urlencode }}{% endfor %}
 {%- endmacro %}
-{# The same page for another month: every active filter travels with it (the form keeps the month in a hidden field). #}
-{% macro month_url(month) -%}
-/entries?month={{ month }}{% for k, v in filters.items() if v %}&{{ k }}={{ v|urlencode }}{% endfor %}
+{# The same page for another period ("month=2026-10" or "month=all&year=2026"): every active filter travels with it. #}
+{% macro month_url(period) -%}
+/entries?{{ period }}{% for k, v in filters.items() if v %}&{{ k }}={{ v|urlencode }}{% endfor %}
 {%- endmacro %}
 {% block content %}
 {% set filtered = filters.q or filters.kind or filters.account or filters.category or filters.method %}
 <header class="page-head">
   <div>
     <span class="eyebrow">Movimento</span><h1>Lançamentos</h1>
-    <p>{{ month_label|capitalize }} · {{ month_count }} lançamento(s)</p>
+    <p>{{ month_label|capitalize }} · {{ month_count }} lançamento(s){% if annual %} · todos os meses de {{ year_value }}{% endif %}</p>
   </div>
   <div class="head-tools month-switch">
-    <a class="icon-btn" href="{{ month_url(prev_month) }}" aria-label="Mês anterior"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a>
+    <a class="icon-btn" href="{{ month_url(prev_period_qs) }}" aria-label="{{ 'Ano anterior' if annual else 'Mês anterior' }}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a>
     <strong class="month-name">{{ month_label|capitalize }}</strong>
-    <a class="icon-btn" href="{{ month_url(next_month) }}" aria-label="Próximo mês"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></a>
+    <a class="icon-btn" href="{{ month_url(next_period_qs) }}" aria-label="{{ 'Próximo ano' if annual else 'Próximo mês' }}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></a>
+    <a class="btn secondary period-pill" data-period-year href="{{ month_url(year_period_qs) }}"{% if annual %} aria-current="true"{% endif %}>Ano {{ year_value }}</a>
+    {% if annual %}<a class="btn secondary period-pill" data-period-month href="{{ month_url(month_period_qs) }}">Por mês</a>{% endif %}
     <a class="btn only-narrow" href="#form">Novo lançamento</a>
   </div>
 </header>
@@ -28,8 +30,8 @@
 <div class="cols entries">
   <div class="stack" style="gap: 16px">
     <div id="entries-results" class="stack" style="gap: 16px">
-    <form method="get" action="/entries" role="search" class="filter-bar">
-      <input type="hidden" name="month" value="{{ month_value }}">
+    <form method="get" action="/entries" role="search" class="filter-bar" hx-get="/entries" hx-trigger="submit" hx-target="#entries-results" hx-select="#entries-results" hx-swap="outerHTML" hx-push-url="true" hx-sync="#entries-results:replace">
+      <input type="hidden" name="month" value="{{ month_value }}">{% if annual %}<input type="hidden" name="year" value="{{ year_value }}">{% endif %}
       <input type="hidden" name="method" value="{{ filters.method or '' }}">
       <label class="field f-search"><span class="sr-only">Buscar (ignora acentos)</span>
         <span class="search-box"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input type="search" name="q" value="{{ filters.q }}" placeholder="Buscar" title="A busca ignora acentos e maiúsculas (ex.: café são joão)"></span></label>
@@ -37,16 +39,32 @@
         <select name="kind" aria-label="Tipo" data-autosubmit><option value="">Todos os tipos</option>
           {% for k, label in kind_labels.items() %}<option value="{{ k.value }}" {{ 'selected' if filters.kind == k.value }}>{{ label }}</option>{% endfor %}
         </select></label>
-      <label class="field"><span class="sr-only">Conta</span>
-        <select name="account" aria-label="Conta" data-autosubmit><option value="">Todas as contas</option>
-          {% for a in accounts %}<option value="{{ a.id }}" {{ 'selected' if filters.account == a.id }}>{{ a.nickname }}</option>{% endfor %}
-        </select></label>
-      <label class="field"><span class="sr-only">Categoria</span>
-        <select name="category" aria-label="Categoria" data-autosubmit><option value="">Todas as categorias</option>
-          {% for c in categories %}<option value="{{ c.id }}" {{ 'selected' if filters.category == c.id }}>{{ c.name }}</option>{% endfor %}
-        </select></label>
+      <div class="field multi-filter-field">
+        <details class="multi-filter" data-multi-filter id="filter-accounts">
+          <summary aria-label="Filtrar por conta ou cartão">{% if selected_accounts %}Contas ({{ selected_accounts|length }}){% else %}Todas as contas{% endif %}</summary>
+          <div class="multi-panel" role="group" aria-label="Contas">
+            <div class="multi-actions"><button type="button" class="link" data-multi-all>Selecionar todas</button><button type="button" class="link" data-multi-none>Limpar</button></div>
+            {% for a in accounts %}<label class="check"><input type="checkbox" name="account" value="{{ a.id }}" {{ 'checked' if a.id in selected_accounts }}> {{ a.nickname }}{% if not a.is_active %} <small>(inativa)</small>{% endif %}</label>{% endfor %}
+            <button type="submit" class="secondary">Aplicar</button>
+          </div>
+        </details>
+      </div>
+      <div class="field multi-filter-field">
+        <details class="multi-filter" data-multi-filter id="filter-categories">
+          <summary aria-label="Filtrar por categoria">{% if selected_categories %}Categorias ({{ selected_categories|length }}){% else %}Todas as categorias{% endif %}</summary>
+          <div class="multi-panel" role="group" aria-label="Categorias">
+            <div class="multi-actions"><button type="button" class="link" data-multi-all>Selecionar todas</button><button type="button" class="link" data-multi-none>Limpar</button></div>
+            <label class="check"><input type="checkbox" name="category" value="{{ uncategorized_token }}" {{ 'checked' if uncategorized_token in selected_categories }}> Não categorizado</label>
+            {% for g in category_groups %}{% set in_group = categories|selectattr('group', 'equalto', g)|rejectattr('slug', 'equalto', 'uncategorized')|list %}{% if in_group %}
+            <fieldset class="multi-group"><legend>{{ group_labels[g] }}</legend>
+              {% for c in in_group %}<label class="check"><input type="checkbox" name="category" value="{{ c.id }}" {{ 'checked' if c.id in selected_categories }}> {{ c.name }}</label>{% endfor %}
+            </fieldset>{% endif %}{% endfor %}
+            <button type="submit" class="secondary">Aplicar</button>
+          </div>
+        </details>
+      </div>
       <button type="submit" class="secondary">Filtrar</button>
-      {% if filtered %}<a class="btn secondary" href="/entries?month={{ month_value }}">Limpar filtros</a>{% endif %}
+      {% if filtered %}<a class="btn secondary" href="/entries?{{ period_qs }}">Limpar filtros</a>{% endif %}
     </form>
 
     <div class="method-chips" role="group" aria-label="Forma de pagamento">
@@ -56,9 +74,9 @@
     </div>
 
     <div class="statstrip totals">
-      <div><span class="label">Receitas</span><span class="fig pos">{% if summary.income_cents > 0 %}<span class="sgn">+</span>{% endif %}{{ odometer(summary.income_cents, size=30, flat=True, private="transactions") }}</span></div>
-      <div><span class="label">Despesas</span><span class="fig neg">{{ odometer(-summary.expenses_cents, size=30, flat=True, private="transactions") }}</span></div>
-      <div><span class="label">Saldo</span><span class="fig {{ 'pos' if summary.balance_cents > 0 else ('neg' if summary.balance_cents < 0 else '') }}">{% if summary.balance_cents > 0 %}<span class="sgn">+</span>{% endif %}{{ odometer(summary.balance_cents, size=30, flat=True, private="transactions") }}</span></div>
+      <div><span class="label">{{ 'Receitas do ano' if annual else 'Receitas' }}</span><span class="fig pos">{% if summary.income_cents > 0 %}<span class="sgn">+</span>{% endif %}{{ odometer(summary.income_cents, size=30, flat=True, private="transactions") }}</span></div>
+      <div><span class="label">{{ 'Gastos do ano' if annual else 'Despesas' }}</span><span class="fig neg">{{ odometer(-summary.expenses_cents, size=30, flat=True, private="transactions") }}</span></div>
+      <div><span class="label">{{ 'Resultado anual' if annual else 'Saldo' }}</span><span class="fig {{ 'pos' if summary.balance_cents > 0 else ('neg' if summary.balance_cents < 0 else '') }}">{% if summary.balance_cents > 0 %}<span class="sgn">+</span>{% endif %}{{ odometer(summary.balance_cents, size=30, flat=True, private="transactions") }}</span></div>
       <div class="note"><small>Transferências ficam fora destes totais</small>{% if summary.transit_out_cents or summary.transit_in_cents %}<small data-transit>Em trânsito / Reembolsos: pagos {{ summary.transit_out_cents|money(private="transactions") }} · recebidos {{ summary.transit_in_cents|money(private="transactions") }} (ficam fora de gastos, receitas e orçamento)</small>{% endif %}</div>
     </div>
 
@@ -67,7 +85,12 @@
     <section class="list-box" id="lista" aria-label="Lista de lançamentos">
       {% if rows %}
       <div class="rowhead entry-head"><span>Descrição</span><span>Categoria</span><span>Conta</span><span class="num">Valor</span><span></span></div>
+      {% set ns = namespace(month=none) %}
       {% for day, day_entries in rows|groupby('posted_on')|reverse %}
+      {% set key = '%04d-%02d'|format(day.year, day.month) %}
+      {% if annual and ns.month != key %}{% set ns.month = key %}{% set stat = month_stats[key] %}
+      <div class="month-divider" data-month-divider="{{ key }}" role="heading" aria-level="2">📅 {{ stat.label|capitalize }} · {{ stat.stat.count }} {{ 'lançamento' if stat.stat.count == 1 else 'lançamentos' }} · Gastos: {{ stat.stat.expense_cents|money(private="transactions") }}</div>
+      {% endif %}
       <div class="day-group">
         {{ day_net_header(day, day_totals[day], day_balances.get(day)) }}
         {% for t in day_entries %}{% include "_entry_row.html" %}{% endfor %}
@@ -81,7 +104,7 @@
       <div class="state-slot">{{ state_empty(
         'Nenhum lançamento com esses filtros.' if filtered else 'Nenhum lançamento neste mês.',
         'Tente outra busca ou limpe os filtros.' if filtered else 'Registre o primeiro pelo formulário ao lado, ou escolha outro mês.',
-        'Limpar filtros' if filtered else None, ('/entries?month=' ~ month_value) if filtered else None, 'search' if filtered else 'inbox') }}</div>
+        'Limpar filtros' if filtered else None, ('/entries?' ~ period_qs) if filtered else None, 'search' if filtered else 'inbox') }}</div>
       {% endif %}
     </section>
     {{ sel_dock() }}

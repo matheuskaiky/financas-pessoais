@@ -154,3 +154,19 @@ def test_quick_panel_is_pinned_and_scrolls_on_its_own() -> None:
         "the last field is reachable inside the panel",
     ):
         assert f"PASS {name}" in report, name
+
+
+@pytest.mark.skipif(browser_command() is None, reason="no headless Chromium/Edge installed")
+def test_multi_select_filters_apply_when_the_dropdown_closes() -> None:
+    report = run_harness("tests/js/multi_filter_harness.html")
+    failures = [line for line in report.splitlines() if line.startswith("FAIL")]
+    assert not failures and "DONE 0" in report, report
+    for name in (
+        "select all ticks every account",
+        "clear unticks them",
+        "ticking alone does not submit",
+        "clicking away closes the dropdown",
+        "and applies the changed selection once",
+        "Escape closes and applies too",
+    ):
+        assert f"PASS {name}" in report, name

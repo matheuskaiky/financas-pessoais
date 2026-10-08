@@ -11,6 +11,8 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from financas.domain.models import PaymentMethod, Transaction, TransactionKind, TransactionSplit
+from financas.domain.money import YearMonth
+from financas.domain.services.text import normalize_search
 
 
 def parse_method_filter(text: str) -> str:
@@ -77,3 +79,83 @@ def day_totals(
             elif e.category_id not in neutral:
                 spent[e.posted_on] -= e.amount_cents
     return {d: DayTotals(income[d], spent[d]) for d in days}
+
+
+@dataclass(frozen=True)
+class MonthTotals:
+    """One month of a year-long list: how many rows it has and what it spent and earned."""
+
+    count: int
+    income_cents: int
+    expense_cents: int
+
+
+def month_totals(
+    entries: Sequence[Transaction],
+    neutral_category_ids: Collection[str] = (),
+    splits: Mapping[str, Sequence[TransactionSplit]] | None = None,
+) -> dict[YearMonth, MonthTotals]:
+    """Per month of ``entries``: the row count and the spending and income (the same rules as the
+    day header: neutral categories, refunded purchases and transfers are left out of the money)."""
+    counts: dict[YearMonth, int] = defaultdict(int)
+    for e in entries:
+        counts[YearMonth.from_date(e.posted_on)] += 1
+    income: dict[YearMonth, int] = defaultdict(int)
+    spent: dict[YearMonth, int] = defaultdict(int)
+    for day, totals in day_totals(entries, neutral_category_ids, splits).items():
+        month = YearMonth.from_date(day)
+        income[month] += totals.income_cents
+        spent[month] += totals.expense_cents
+    return {m: MonthTotals(n, income[m], spent[m]) for m, n in counts.items()}
+
+
+UNCATEGORIZED_TOKEN = "__uncategorized__"  # in a category filter: "Não categorizado"
+
+
+def filter_rows(
+    entries: Sequence[Transaction],
+    *,
+    account_ids: Collection[str] = (),
+    category_ids: Collection[str] = (),
+    kind: str = "",
+    text: str = "",
+    splits: Mapping[str, Sequence[TransactionSplit]] | None = None,
+    plan_category_ids: Mapping[str, Collection[str]] | None = None,
+    uncategorized_category_id: str | None = None,
+) -> list[Transaction]:
+    """The rows of the entries list that pass every active filter.
+
+    Several accounts (or categories) are additive: an entry passes the dimension when it belongs
+    to ANY of them; the dimensions combine with AND (account, category, kind, text). A category
+    matches the entry's own category or the category of any of its items; an installment purchase
+    row (``plan_category_ids``: its anchor entry id to the categories of the whole plan) by the
+    plan's categories. ``UNCATEGORIZED_TOKEN`` means "Não categorizado": the fallback category
+    (``uncategorized_category_id``) or an entry with no category and no items. ``text`` is already
+    normalized (see ``normalize_search``) and matches the description or the merchant.
+    """
+    by_entry = splits or {}
+    plans = plan_category_ids or {}
+    chosen = {c for c in category_ids if c != UNCATEGORIZED_TOKEN}
+    wants_uncategorized = UNCATEGORIZED_TOKEN in category_ids
+    if wants_uncategorized and uncategorized_category_id:
+        chosen.add(uncategorized_category_id)
+    accounts = set(account_ids)
+
+    def category_ok(t: Transaction) -> bool:
+        if t.id in plans:
+            return bool(chosen & set(plans[t.id]))
+        own = {item.category_id for item in by_entry.get(t.id, ())}
+        if t.category_id:
+            own.add(t.category_id)
+        if chosen & own:
+            return True
+        return wants_uncategorized and t.category_id is None and not by_entry.get(t.id)
+
+    return [
+        t
+        for t in entries
+        if (not accounts or t.account_id in accounts)
+        and (not kind or t.kind.value == kind)
+        and (not category_ids or category_ok(t))
+        and (not text or text in t.description_search or text in normalize_search(t.merchant or ""))
+    ]
