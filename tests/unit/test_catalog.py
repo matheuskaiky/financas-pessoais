@@ -24,7 +24,7 @@ from financas.domain.models import (
     CategoryKind,
     Institution,
 )
-from financas.infrastructure.db.seed import INITIAL_CATEGORIES, seed_categories
+from financas.infrastructure.db.seed import INITIAL_CATEGORIES, NEUTRAL_CATEGORIES, seed_categories
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 
@@ -34,7 +34,7 @@ def code(exc: pytest.ExceptionInfo[DomainError]) -> str:
 
 
 def test_seed_creates_every_initial_category_once(uow: MemoryUnitOfWork) -> None:
-    assert len(uow.categories.list_all()) == len(INITIAL_CATEGORIES)
+    assert len(uow.categories.list_all()) == len(INITIAL_CATEGORIES) + len(NEUTRAL_CATEGORIES)
     assert seed_categories(uow) == 0
     assert uow.categories.get_by_slug("groceries") is not None
     assert uow.categories.get_by_slug("food") is not None
@@ -300,3 +300,225 @@ def test_rename_unknown_category(uow: MemoryUnitOfWork) -> None:
     with pytest.raises(DomainError) as exc:
         RenameCategory(uow).execute("nope", "Algo")
     assert exc.value.code == "NOT_FOUND"
+
+
+# --- neutral (pass-through) categories ---
+
+
+def test_the_pass_through_category_is_seeded_neutral(uow: MemoryUnitOfWork) -> None:
+    third = uow.categories.get_by_slug("third_party")
+    assert third and third.is_neutral and third.name == "Reembolso / Terceiros"
+    assert not uow.categories.get_by_slug("food").is_neutral  # type: ignore[union-attr]
+
+
+def test_a_neutral_category_takes_both_expenses_and_incomes(
+    uow: MemoryUnitOfWork, checking: Account
+) -> None:
+    from financas.application.use_cases.transactions import (
+        RegisterTransaction,
+        RegisterTransactionCommand,
+    )
+    from financas.domain.models import TransactionKind
+
+    third = uow.categories.get_by_slug("third_party")
+    assert third
+    for kind in (TransactionKind.EXPENSE, TransactionKind.INCOME):
+        entry = RegisterTransaction(uow).execute(
+            RegisterTransactionCommand(
+                checking.id, dt.date(2026, 7, 10), kind, 25_000, "luz do pai", category_id=third.id
+            )
+        )
+        assert entry.category_id == third.id
+    food = uow.categories.get_by_slug("food")
+    assert food
+    with pytest.raises(DomainError) as exc:  # an ordinary expense category still refuses income
+        RegisterTransaction(uow).execute(
+            RegisterTransactionCommand(
+                checking.id,
+                dt.date(2026, 7, 10),
+                TransactionKind.INCOME,
+                1_000,
+                "x",
+                category_id=food.id,
+            )
+        )
+    assert code(exc) == "CATEGORY_KIND_MISMATCH"
+
+
+def test_a_category_can_be_marked_and_unmarked_neutral(uow: MemoryUnitOfWork) -> None:
+    from financas.application.use_cases.catalog import SetCategoryNeutral
+
+    food = uow.categories.get_by_slug("food")
+    assert food and not food.is_neutral
+    marked = SetCategoryNeutral(uow).execute(food.id, True)
+    assert marked.is_neutral and uow.categories.get(food.id).is_neutral  # type: ignore[union-attr]
+    assert not SetCategoryNeutral(uow).execute(food.id, False).is_neutral
+
+
+def test_a_movement_category_cannot_be_neutral(uow: MemoryUnitOfWork) -> None:
+    from financas.application.use_cases.catalog import SetCategoryNeutral
+
+    transfer = uow.categories.get_by_slug("transfer")
+    assert transfer
+    with pytest.raises(DomainError) as exc:
+        SetCategoryNeutral(uow).execute(transfer.id, True)
+    assert code(exc) == "NEUTRAL_NEEDS_EXPENSE_OR_INCOME"
+
+
+# --- deleting a category ---
+
+
+def _entry(uow: MemoryUnitOfWork, account: Account, slug: str, kind=None, cents: int = 1_000):
+    from financas.application.use_cases.transactions import (
+        RegisterTransaction,
+        RegisterTransactionCommand,
+    )
+    from financas.domain.models import TransactionKind
+
+    category = uow.categories.get_by_slug(slug)
+    assert category
+    return RegisterTransaction(uow).execute(
+        RegisterTransactionCommand(
+            account.id,
+            dt.date(2026, 7, 10),
+            kind or TransactionKind.EXPENSE,
+            cents,
+            "item",
+            category_id=category.id,
+        )
+    )
+
+
+def _custom(uow: MemoryUnitOfWork, name: str = "Pets"):
+    from financas.application.use_cases.catalog import CreateCategory, CreateCategoryCommand
+
+    return CreateCategory(uow).execute(
+        CreateCategoryCommand(name, CategoryGroup.NON_ESSENTIAL, CategoryKind.EXPENSE)
+    )
+
+
+def test_an_unused_category_is_simply_removed(uow: MemoryUnitOfWork) -> None:
+    from financas.application.use_cases.catalog import DeleteCategory, GetCategoryUsage
+
+    pets = _custom(uow)
+    assert GetCategoryUsage(uow).execute(pets.id).total == 0
+    assert DeleteCategory(uow).execute(pets.id) == 0
+    assert uow.categories.get(pets.id) is None
+
+
+def test_deleting_with_a_replacement_moves_every_entry_atomically(
+    uow: MemoryUnitOfWork, checking: Account
+) -> None:
+    from financas.application.use_cases.catalog import DeleteCategory
+
+    pets, food = _custom(uow), uow.categories.get_by_slug("food")
+    assert food
+    a, b = _entry(uow, checking, "food"), _entry(uow, checking, "food")
+    for entry in (a, b):  # file both under the doomed category first
+        uow.transactions.update(replace_category(entry, pets.id))
+    assert DeleteCategory(uow).execute(pets.id, food.id) == 2
+    assert uow.categories.get(pets.id) is None
+    assert {uow.transactions.get(t.id).category_id for t in (a, b)} == {food.id}  # type: ignore[union-attr]
+
+
+def replace_category(entry, category_id: str):
+    from dataclasses import replace
+
+    return replace(entry, category_id=category_id)
+
+
+def test_unassigning_moves_entries_to_the_fallback_of_their_kind(
+    uow: MemoryUnitOfWork, checking: Account
+) -> None:
+    from financas.application.use_cases.catalog import (
+        CreateCategory,
+        CreateCategoryCommand,
+        DeleteCategory,
+    )
+    from financas.domain.models import TransactionKind
+
+    pets = _custom(uow)
+    extra = CreateCategory(uow).execute(
+        CreateCategoryCommand("Bicos", CategoryGroup.INCOME, CategoryKind.INCOME, slug="gigs")
+    )
+    spent = replace_category(_entry(uow, checking, "food"), pets.id)
+    earned = replace_category(_entry(uow, checking, "salary", TransactionKind.INCOME), extra.id)
+    uow.transactions.update(spent)
+    uow.transactions.update(earned)
+    DeleteCategory(uow).execute(pets.id)
+    DeleteCategory(uow).execute(extra.id)
+    uncategorized = uow.categories.get_by_slug("uncategorized")
+    other_income = uow.categories.get_by_slug("other_income")
+    assert uncategorized and other_income
+    assert uow.transactions.get(spent.id).category_id == uncategorized.id  # type: ignore[union-attr]
+    assert uow.transactions.get(earned.id).category_id == other_income.id  # type: ignore[union-attr]
+
+
+def test_the_replacement_must_exist_differ_and_accept_what_it_receives(
+    uow: MemoryUnitOfWork, checking: Account
+) -> None:
+    from financas.application.use_cases.catalog import DeleteCategory
+
+    pets = _custom(uow)
+    with pytest.raises(DomainError) as exc:
+        DeleteCategory(uow).execute(pets.id, pets.id)
+    assert code(exc) == "CATEGORY_REPLACEMENT_SAME"
+    with pytest.raises(DomainError) as exc:
+        DeleteCategory(uow).execute(pets.id, "nope")
+    assert code(exc) == "NOT_FOUND"
+    uow.transactions.update(replace_category(_entry(uow, checking, "food"), pets.id))
+    salary = uow.categories.get_by_slug("salary")
+    assert salary
+    with pytest.raises(DomainError) as exc:  # an expense cannot move to an income category
+        DeleteCategory(uow).execute(pets.id, salary.id)
+    assert code(exc) == "REPLACEMENT_KIND_MISMATCH"
+    assert uow.categories.get(pets.id) is not None  # nothing was deleted or moved
+
+
+def test_the_categories_the_system_relies_on_cannot_be_deleted(uow: MemoryUnitOfWork) -> None:
+    from financas.application.use_cases.catalog import PROTECTED_CATEGORY_SLUGS, DeleteCategory
+
+    for slug in PROTECTED_CATEGORY_SLUGS:
+        category = uow.categories.get_by_slug(slug)
+        assert category
+        with pytest.raises(DomainError) as exc:
+            DeleteCategory(uow).execute(category.id)
+        assert code(exc) == "CATEGORY_PROTECTED"
+
+
+def test_items_and_plans_follow_the_category(uow: MemoryUnitOfWork, card: Account) -> None:
+    from financas.application.use_cases.cards import CardPurchaseCommand, RegisterCardPurchase
+    from financas.application.use_cases.catalog import DeleteCategory
+    from financas.application.use_cases.transactions import SplitItem
+
+    pets, food = _custom(uow), uow.categories.get_by_slug("food")
+    other = uow.categories.get_by_slug("home")
+    assert food and other
+    result = RegisterCardPurchase(uow).execute(
+        CardPurchaseCommand(
+            card.id,
+            "Mercado",
+            dt.date(2026, 7, 10),
+            splits=(SplitItem("ração", pets.id, 6_000), SplitItem("casa", other.id, 4_000)),
+            total_cents=10_000,
+        )
+    )
+    (entry,) = result.transactions
+    assert DeleteCategory(uow).execute(pets.id, food.id) == 1  # the one item
+    items = uow.transactions.splits_for([entry.id])[entry.id]
+    assert {i.category_id for i in items} == {food.id, other.id}
+    assert sum(i.amount_cents for i in items) == 10_000  # the amounts never change
+
+
+def test_changing_the_group_follows_the_kind(uow: MemoryUnitOfWork) -> None:
+    from financas.application.use_cases.catalog import SetCategoryGroup
+
+    food = uow.categories.get_by_slug("food")
+    assert food and food.group is CategoryGroup.NON_ESSENTIAL
+    moved = SetCategoryGroup(uow).execute(food.id, CategoryGroup.ESSENTIAL)
+    assert moved.group is CategoryGroup.ESSENTIAL
+    assert uow.categories.get(food.id).group is CategoryGroup.ESSENTIAL  # type: ignore[union-attr]
+    with pytest.raises(DomainError) as exc:  # an expense category cannot sit in the income group
+        SetCategoryGroup(uow).execute(food.id, CategoryGroup.INCOME)
+    assert code(exc) == "CATEGORY_GROUP_KIND_MISMATCH"
+    assert uow.categories.get(food.id).group is CategoryGroup.ESSENTIAL  # type: ignore[union-attr]

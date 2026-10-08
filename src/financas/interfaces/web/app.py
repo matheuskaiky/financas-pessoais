@@ -23,8 +23,10 @@ from financas.application.queries.cards import (
     ListCards,
     StatementView,
 )
-from financas.application.queries.entries import filter_by_method, parse_method_filter
+from financas.application.queries.day_balances import GetDayBalances
+from financas.application.queries.entries import day_totals, filter_by_method, parse_method_filter
 from financas.application.queries.investments import (
+    GetCapitalOverview,
     GetFixedIncomeOverview,
     GetInvestmentPeriodTotals,
     GetInvestmentProfit,
@@ -82,6 +84,7 @@ from financas.application.use_cases.catalog import (
     SetAccountActive,
     SetAppearance,
     SetAppearanceCommand,
+    SetCategoryNeutral,
     SetInvestmentSettings,
 )
 from financas.application.use_cases.holdings import (
@@ -131,6 +134,7 @@ from financas.domain.models import (
     TransactionKind,
 )
 from financas.domain.money import YearMonth, format_brl, parse_brl
+from financas.domain.rules import validate_group_kind
 from financas.domain.services.images import MAX_IMAGE_BYTES, detect_image_type
 from financas.domain.services.splits import allocations, split_ids
 from financas.domain.services.text import normalize_search
@@ -264,6 +268,7 @@ def create_app(c: Container) -> FastAPI:
         liquidity_labels=messages.LIQUIDITY_LABELS,
         bucket_labels=messages.LIQUIDITY_BUCKET_LABELS,
         tracking_labels=messages.TRACKING_LABELS,
+        tracking_option_labels=messages.TRACKING_OPTION_LABELS,
         holding_status_labels=messages.HOLDING_STATUS_LABELS,
         rate=messages.format_rate,
         status_labels=messages.STATEMENT_STATUS_LABELS,
@@ -417,27 +422,25 @@ def create_app(c: Container) -> FastAPI:
     ) -> str | None:
         """The note of a contribution or redemption, as the transfer form sends it.
 
-        On an account tracked by holdings the money must say which note it goes into or comes
-        from (``HOLDING_REQUIRED``); a note on any other account is refused. The rest of the rules
-        (the note sits on one side of the transfer) are the use case's.
+        No note means the money goes to (or comes from) the account's free cash. A note must be
+        an active one on an account tracked by notes; the rest of the rules (it sits on one side
+        of the transfer) are the use case's.
         """
+        if not holding_id:
+            return None
         with c.uow as work:
             sides = [work.accounts.get(i) for i in (from_id, to_id) if i]
-            held = work.holdings.get(holding_id) if holding_id else None
-        by_holdings = [
-            x
-            for x in sides
-            if x is not None
+            held = work.holdings.get(holding_id)
+        if held is None:
+            raise DomainError("NOT_FOUND", entity="holding")
+        if held.status is HoldingStatus.REDEEMED:
+            raise DomainError("HOLDING_REDEEMED")
+        if not any(
+            x is not None
             and x.kind is AccountKind.INVESTMENT
             and x.tracking is InvestmentTracking.HOLDINGS
-        ]
-        if holding_id and held is None:
-            raise DomainError("NOT_FOUND", entity="holding")
-        if held is not None and held.status is HoldingStatus.REDEEMED:
-            raise DomainError("HOLDING_REDEEMED")
-        if by_holdings and not holding_id:
-            raise DomainError("HOLDING_REQUIRED")
-        if holding_id and not by_holdings:
+            for x in sides
+        ):
             raise DomainError("ACCOUNT_NOT_HOLDINGS_LEVEL")
         return holding_id
 
@@ -609,6 +612,12 @@ def create_app(c: Container) -> FastAPI:
         shown = rows[:limit]
         selections = ListRowSelections(c.uow, c.clock).execute(shown, purchases, splits)
         transfer_links = ListTransferLinks(c.uow).execute(shown)
+        neutral_ids = {x.id for x in data["categories"] if x.is_neutral}
+        day_summaries = day_totals(rows, neutral_ids, splits)
+        # the running balance at the end of each day: all checking accounts, or the filtered one
+        day_balances = GetDayBalances(c.uow).execute(
+            {t.posted_on for t in rows}, filters.get("account") or None
+        )
         accounts = data["accounts"]
         entry_accounts = [
             a
@@ -639,6 +648,8 @@ def create_app(c: Container) -> FastAPI:
             "rows": shown,
             "selections": selections,
             "transfer_links": transfer_links,
+            "day_totals": day_summaries,
+            "day_balances": day_balances,
             "splits": splits,
             "plan_purchases": plan_by_anchor,
             "row_count": len(rows),
@@ -694,7 +705,16 @@ def create_app(c: Container) -> FastAPI:
         except ValueError:
             wanted = CategoryKind.EXPENSE
         with c.uow as work:
-            options = [x for x in work.categories.list_all() if x.kind is wanted]
+            options = [
+                x
+                for x in work.categories.list_all()
+                if x.kind is wanted
+                or (  # a pass-through category serves both expenses and incomes
+                    x.is_neutral
+                    and wanted in (CategoryKind.EXPENSE, CategoryKind.INCOME)
+                    and x.kind in (CategoryKind.EXPENSE, CategoryKind.INCOME)
+                )
+            ]
         return sorted(options, key=lambda x: normalize_search(x.name))
 
     @app.get("/entries", response_class=HTMLResponse)
@@ -1603,17 +1623,29 @@ def create_app(c: Container) -> FastAPI:
 
     # --- investments and net worth -------------------------------------------------------------
 
-    def investments_context(year: int | None) -> dict[str, object]:
+    def investments_context(year: int | None, allocate_account: str = "") -> dict[str, object]:
         chosen = year if year and 1900 <= year <= 9999 else today().year
         data = lookups()
         overview = ListInvestments(c.uow, c.clock, c.settings.valuation_stale_days).execute()
         profit = GetInvestmentProfit(c.uow, c.clock).execute()
+        capital = GetCapitalOverview(c.uow, c.clock, c.settings.valuation_stale_days).execute()
+        with c.uow as work:
+            work_holdings = work.holdings.list_all()
         this_month = Period.month(YearMonth.from_date(today()))
         accounts = data["accounts"]
         return {
             **data,
             "overview": overview,
             "profit": profit,
+            "capital": capital,
+            "capital_by_account": {x.account.id: x for x in capital},
+            "all_movements": sorted(
+                (m for x in capital for m in x.movements),
+                key=lambda m: (m.posted_on, m.leg_id),
+                reverse=True,
+            ),
+            "allocate_account": allocate_account,
+            "holding_names_all": {h.id: h.name for h in work_holdings},
             "profit_by_holding": {x.holding.id: x for x in profit.series if x.holding},
             "year": chosen,
             "years": sorted({today().year - 5 + n for n in range(7)} | {chosen}),
@@ -1644,8 +1676,8 @@ def create_app(c: Container) -> FastAPI:
         }
 
     @app.get("/investments", response_class=HTMLResponse)
-    def investments(request: Request, year: str = ""):
-        return render(request, "investments.html", investments_context(_opt_int(year)))
+    def investments(request: Request, year: str = "", alocar: str = ""):
+        return render(request, "investments.html", investments_context(_opt_int(year), alocar[:64]))
 
     @app.post("/investments/flow")
     def investment_flow(
@@ -1715,6 +1747,7 @@ def create_app(c: Container) -> FastAPI:
         asset_class: Annotated[str, Form()],
         emergency: Annotated[str, Form()] = "",
         tracking: Annotated[str, Form()] = "",
+        force_cleanup: Annotated[str, Form()] = "",
     ):
         try:
             SetInvestmentSettings(c.uow).execute(
@@ -1722,6 +1755,7 @@ def create_app(c: Container) -> FastAPI:
                 _enum(AssetClass, asset_class),
                 bool(emergency),
                 _enum(InvestmentTracking, tracking) if tracking else None,
+                force_cleanup=bool(force_cleanup),
             )
         except DomainError as error:
             return render(request, "investments.html", investments_context(None), error=error)
@@ -1999,6 +2033,19 @@ def create_app(c: Container) -> FastAPI:
 
     # --- categories ----------------------------------------------------------------------------
 
+    def groups_for_kind(kind: CategoryKind) -> list[CategoryGroup]:
+        """The groups a category of ``kind`` may sit in (the rule of ``validate_group_kind``)."""
+        allowed: list[CategoryGroup] = []
+        for g in CategoryGroup:
+            try:
+                validate_group_kind(g, kind)
+            except DomainError:
+                continue
+            allowed.append(g)
+        return allowed
+
+    templates.env.globals["groups_for_kind"] = groups_for_kind
+
     def categories_context() -> dict[str, object]:
         return {**lookups(), "groups": list(CategoryGroup), "kinds": list(CategoryKind)}
 
@@ -2014,6 +2061,7 @@ def create_app(c: Container) -> FastAPI:
         kind: Annotated[str, Form()],
         budget: Annotated[str, Form()] = "",
         color: Annotated[str, Form()] = "",
+        neutral: Annotated[str, Form()] = "",
     ):
         try:
             CreateCategory(c.uow).execute(
@@ -2023,11 +2071,22 @@ def create_app(c: Container) -> FastAPI:
                     kind=_enum(CategoryKind, kind),
                     monthly_budget_cents=parse_brl(budget) if budget.strip() else None,
                     color=_color(color),
+                    is_neutral=bool(neutral),
                 )
             )
         except DomainError as error:
             return render(request, "categories.html", categories_context(), error=error)
         return back("/categories", "category")
+
+    @app.post("/categories/{category_id}/neutral")
+    def set_category_neutral(
+        request: Request, category_id: str, neutral: Annotated[str, Form()] = ""
+    ):
+        try:
+            SetCategoryNeutral(c.uow).execute(category_id, bool(neutral))
+        except DomainError as error:
+            return render(request, "categories.html", categories_context(), error=error)
+        return back("/categories", "category_neutral")
 
     # --- images and backup ---------------------------------------------------------------------
 

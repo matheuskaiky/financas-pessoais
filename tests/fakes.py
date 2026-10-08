@@ -91,6 +91,9 @@ class MemoryCategories:
     def list_all(self) -> list[Category]:
         return list(self.items.values())
 
+    def delete(self, category_id: str) -> None:
+        self.items.pop(category_id, None)
+
 
 class MemorySplits:
     """The items of itemized expenses, by parent id (its own ``items`` so the unit of work can
@@ -132,6 +135,17 @@ class MemoryTransactions:
 
     def list_by_transfer(self, transfer_id: str) -> list[Transaction]:
         return [t for t in self.items.values() if t.transfer_id == transfer_id]
+
+    def list_by_category(self, category_id: str) -> list[Transaction]:
+        return [t for t in self.items.values() if t.category_id == category_id]
+
+    def splits_by_category(self, category_id: str) -> list[TransactionSplit]:
+        return [
+            s
+            for items in self.split_store.items.values()
+            for s in items
+            if s.category_id == category_id
+        ]
 
     def list_between(
         self,

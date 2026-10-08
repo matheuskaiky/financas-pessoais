@@ -277,7 +277,10 @@ def test_demo_data_has_the_planned_shape(demo: Container) -> None:
     assert (cards[inter].due_day, cards[inter].closing_days_before_due) == (20, 6)
     assert {h.name for h in holdings} == {"Tesouro Selic 2029", "CDB Banco Inter 100% CDI"}
     assert len(plans) == 4  # three plain plans and the itemized one
-    assert min(t.posted_on for t in entries) >= dt.date(2026, 1, 1)
+    # the 2026 household; only the opening contributions of the notes (applied in 2025) are older
+    older = [t for t in entries if t.posted_on < dt.date(2026, 1, 1)]
+    assert {t.posted_on for t in older} == {h.applied_on for h in holdings}
+    assert all(t.kind is TransactionKind.TRANSFER for t in older)  # both legs of each contribution
     descriptions = {t.description for t in entries}
     for expected in ("Salário CLT", "Aluguel", "Condomínio", "iFood", "Uber", "Netflix", "Spotify"):
         assert expected in descriptions
@@ -424,7 +427,9 @@ def test_every_entry_honors_the_domain_rules(demo: Container) -> None:
     for t in entries:
         validate_sign(t.kind, t.amount_cents)
         if t.category_id is not None:  # only an itemized expense has none: its items do
-            validate_category_kind(t.kind, categories[t.category_id].kind)
+            validate_category_kind(
+                t.kind, categories[t.category_id].kind, categories[t.category_id].is_neutral
+            )
         else:
             assert t.kind is TransactionKind.EXPENSE
         if t.statement_id is not None:  # statement x account
@@ -754,6 +759,59 @@ def test_demo_holdings_have_a_snapshot_timeline_from_their_cost_basis(demo: Cont
         dates = [r.point.on_date for r in series.rows]
         assert dates == sorted(set(dates))  # one point per day, chronological
     assert profit.profit_cents == profit.value_cents - profit.cost_cents > 0
+
+
+def test_demo_investment_account_shows_free_cash_applied_value_and_capital_movements(
+    demo: Container,
+) -> None:
+    from financas.application.queries.investments import GetCapitalOverview
+
+    (cap,) = GetCapitalOverview(demo.uow, demo.clock, 35).execute()
+    position = cap.position
+    assert position is not None
+    assert position.free_cash_cents == 35_000  # R$ 350,00 waiting for a note
+    assert position.unfunded_cents == 0 and not position.partial  # every principal was funded
+    assert position.applied_value_cents > position.allocated_cost_cents > 0
+    assert position.total_cents == position.free_cash_cents + position.applied_value_cents
+    assert position.profit_cents == position.total_cents - position.net_inflow_cents > 0
+    assert len(cap.movements) >= 6 and any(m.holding_id is None for m in cap.movements)
+
+
+def test_demo_has_a_pass_through_pair_that_changes_no_total_but_moves_the_bank(
+    demo: Container,
+) -> None:
+    from financas.application.queries.day_balances import GetDayBalances
+    from financas.application.queries.entries import day_totals
+    from financas.application.queries.summary import GetSummary, Period
+
+    with demo.uow as work:
+        third = work.categories.get_by_slug("third_party")
+        assert third and third.is_neutral and third.name == "Reembolso / Terceiros"
+        everything = work.transactions.list_between(dt.date.min, dt.date.max)
+    pair = [t for t in everything if t.category_id == third.id]
+    assert {t.description for t in pair} == {
+        "PIX recebido do Pai (conta de luz)",
+        "Pagamento de conta de luz do Pai",
+    }
+    assert sum(t.amount_cents for t in pair) == 0 and {t.amount_cents for t in pair} == {
+        25_000,
+        -25_000,
+    }
+    (day,) = {t.posted_on for t in pair}
+    same_day = [t for t in everything if t.posted_on == day]
+    assert len(same_day) == 2  # a day with nothing but the pass-through
+    assert day_totals(same_day, {third.id})[day].expense_cents == 0  # "Gastos do dia: R$ 0,00"
+    summary = GetSummary(demo.uow).execute(Period.month(YearMonth.from_date(day)))
+    assert summary.transit_out_cents >= 25_000 and summary.transit_in_cents >= 25_000
+    balances = GetDayBalances(demo.uow).execute([day], None)
+    assert balances[day].balance_cents is not None  # the ledger still runs through it
+
+
+def test_demo_accounts_and_cards_carry_their_own_colors(demo: Container) -> None:
+    with demo.uow as work:
+        colors = {a.nickname: a.color for a in work.accounts.list_all()}
+    assert all(colors.values()) and len(set(colors.values())) == len(colors)
+    assert colors["Nubank Conta"] == "#820AD1" and colors["Inter Black"] == "#FF7A00"
 
 
 def test_demo_has_a_legacy_transfer_pair_for_the_reconciliation_scanner(demo: Container) -> None:

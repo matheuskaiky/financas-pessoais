@@ -14,11 +14,18 @@ from financas.domain.models import (
     Category,
     CategoryGroup,
     CategoryKind,
+    HoldingStatus,
     Institution,
     InvestmentTracking,
+    TransactionKind,
 )
 from financas.domain.ports import ImageStore, UnitOfWork, Work
-from financas.domain.rules import normalize_color, validate_card_settings, validate_group_kind
+from financas.domain.rules import (
+    category_accepts,
+    normalize_color,
+    validate_card_settings,
+    validate_group_kind,
+)
 from financas.domain.services.text import clean_text, normalize_search, slugify
 
 
@@ -141,21 +148,36 @@ class SetInvestmentSettings:
         asset_class: AssetClass,
         is_emergency_fund: bool,
         tracking: InvestmentTracking | None = None,
+        force_cleanup: bool = False,
     ) -> Account:
-        """``tracking`` switches the level; refused while the level in use holds data (9.6)."""
+        """``tracking`` switches the level (9.6).
+
+        Going to whole-account control while notes are active is refused (``TRACKING_HAS_HOLDINGS``)
+        unless ``force_cleanup``: the notes are then archived (status redeemed, nothing deleted, no
+        movement created). Going to notes while whole-account valuations exist is refused
+        (``TRACKING_HAS_VALUATIONS``) unless ``force_cleanup``: they stay as history and stop
+        counting. Transfers never block a switch: they are capital flows at either level.
+        """
         with self._uow as uow:
             account = found(uow.accounts.get(account_id), "account")
             if account.kind is not AccountKind.INVESTMENT:
                 raise DomainError("INVESTMENT_REQUIRED")
             new_tracking = tracking or account.tracking
             if new_tracking is not account.tracking:
-                in_use = (
-                    uow.anchors.list_for_account(account.id)
-                    if account.tracking is InvestmentTracking.ACCOUNT
-                    else uow.holdings.list_for_account(account.id)
-                )
-                if in_use or uow.transactions.movements(account.id):
-                    raise DomainError("TRACKING_IN_USE")
+                if account.tracking is InvestmentTracking.HOLDINGS:
+                    active = [
+                        h
+                        for h in uow.holdings.list_for_account(account.id)
+                        if h.status is HoldingStatus.ACTIVE
+                    ]
+                    if active and not force_cleanup:
+                        raise DomainError("TRACKING_HAS_HOLDINGS", count=len(active))
+                    for holding in active:
+                        uow.holdings.update(replace(holding, status=HoldingStatus.REDEEMED))
+                else:
+                    valuations = uow.anchors.list_for_account(account.id)
+                    if valuations and not force_cleanup:
+                        raise DomainError("TRACKING_HAS_VALUATIONS", count=len(valuations))
             account = replace(
                 account,
                 asset_class=asset_class,
@@ -187,6 +209,7 @@ class CreateCategoryCommand:
     slug: str | None = None
     monthly_budget_cents: int | None = None
     color: str | None = None
+    is_neutral: bool = False  # pass-through (reimbursements, third parties): see 9.14
 
 
 class CreateCategory:
@@ -206,13 +229,162 @@ class CreateCategory:
             kind=cmd.kind,
             monthly_budget_cents=cmd.monthly_budget_cents,
             color=normalize_color(cmd.color),
+            is_neutral=cmd.is_neutral,
         )
+        if category.is_neutral and category.kind is CategoryKind.NEUTRAL:
+            raise DomainError("NEUTRAL_NEEDS_EXPENSE_OR_INCOME")  # movement categories already are
         with self._uow as uow:
             if uow.categories.get_by_slug(category.slug) is not None:
                 raise DomainError("DUPLICATE_SLUG", slug=category.slug)
             uow.categories.add(category)
             uow.commit()
         return category
+
+
+class SetCategoryGroup:
+    """Move a category to another group (essential, non essential, charges, review, income...).
+
+    The group must agree with the category's kind (``validate_group_kind``: an expense category
+    takes an expense group, an income one the income group): the rule the database also enforces.
+    Entries, budgets and the slug are untouched; only the group totals follow.
+    """
+
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
+
+    def execute(self, category_id: str, group: CategoryGroup) -> Category:
+        with self._uow as uow:
+            category = found(uow.categories.get(category_id), "category")
+            validate_group_kind(group, category.kind)
+            updated = replace(category, group=group)
+            uow.categories.update(updated)
+            uow.commit()
+        return updated
+
+
+class SetCategoryNeutral:
+    """Mark a category as pass-through (or take the mark off). Entries keep their category and the
+    bank balances never change; only the spending, income and budget totals do (9.14)."""
+
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
+
+    def execute(self, category_id: str, is_neutral: bool) -> Category:
+        with self._uow as uow:
+            category = found(uow.categories.get(category_id), "category")
+            if is_neutral and category.kind is CategoryKind.NEUTRAL:
+                raise DomainError("NEUTRAL_NEEDS_EXPENSE_OR_INCOME")
+            updated = replace(category, is_neutral=is_neutral)
+            uow.categories.update(updated)
+            uow.commit()
+        return updated
+
+
+# categories the code itself files entries under (fallbacks, transfers, refunds, distributions)
+PROTECTED_CATEGORY_SLUGS = frozenset(
+    {"transfer", "refund", "uncategorized", "other_income", "investment_income"}
+)
+_FALLBACK_SLUG = {
+    TransactionKind.EXPENSE: "uncategorized",
+    TransactionKind.INCOME: "other_income",
+    TransactionKind.REFUND: "refund",
+    TransactionKind.TRANSFER: "transfer",
+}
+
+
+@dataclass(frozen=True)
+class CategoryUsage:
+    """What still points at a category: entries, items of itemized expenses and plans."""
+
+    entries: int
+    items: int
+    plans: int
+
+    @property
+    def total(self) -> int:
+        return self.entries + self.items + self.plans
+
+
+class GetCategoryUsage:
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
+
+    def execute(self, category_id: str) -> CategoryUsage:
+        with self._uow as uow:
+            found(uow.categories.get(category_id), "category")
+            return _usage(uow, category_id)
+
+
+def _usage(uow: Work, category_id: str) -> CategoryUsage:
+    return CategoryUsage(
+        len(uow.transactions.list_by_category(category_id)),
+        len(uow.transactions.splits_by_category(category_id)),
+        sum(1 for p in uow.plans.list_all() if p.category_id == category_id),
+    )
+
+
+class DeleteCategory:
+    """Delete a category without leaving anything pointing at it (all in one unit of work).
+
+    Without a replacement, an unused category is simply removed; one in use is first "unassigned":
+    every entry moves to the fallback of its kind (expense to "Não categorizado", income to "Outras
+    receitas"), as do the items and installment plans (a category is never left NULL: an expense
+    without one and without items would break the spending reports). With a replacement, everything
+    moves there; it must accept every kind of entry it receives (``category_accepts``) and be an
+    expense category for items and plans. The categories the code relies on cannot be deleted.
+    Changing a category is metadata: entries on paid statements move too (amounts, dates and
+    accounts never change). The category's own budget goal goes with it.
+    """
+
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
+
+    def execute(self, category_id: str, replacement_category_id: str | None = None) -> int:
+        """Returns how many entries, items and plans were moved."""
+        if replacement_category_id is not None and replacement_category_id == category_id:
+            raise DomainError("CATEGORY_REPLACEMENT_SAME")
+        with self._uow as uow:
+            category = found(uow.categories.get(category_id), "category")
+            if category.slug in PROTECTED_CATEGORY_SLUGS:
+                raise DomainError("CATEGORY_PROTECTED")
+            replacement = (
+                found(uow.categories.get(replacement_category_id), "category")
+                if replacement_category_id
+                else None
+            )
+            entries = uow.transactions.list_by_category(category_id)
+            items = uow.transactions.splits_by_category(category_id)
+            plans = [p for p in uow.plans.list_all() if p.category_id == category_id]
+            fallback = {
+                kind: found(uow.categories.get_by_slug(slug), "category").id
+                for kind, slug in _FALLBACK_SLUG.items()
+            }
+            if replacement is not None and (
+                any(
+                    not category_accepts(t.kind, replacement.kind, replacement.is_neutral)
+                    for t in entries
+                )
+                or ((items or plans) and replacement.kind is not CategoryKind.EXPENSE)
+            ):
+                raise DomainError("REPLACEMENT_KIND_MISMATCH")
+            for t in entries:
+                target = replacement.id if replacement else fallback[t.kind]
+                uow.transactions.update(replace(t, category_id=target))
+            item_target = replacement.id if replacement else fallback[TransactionKind.EXPENSE]
+            for parent_id in {s.transaction_id for s in items}:
+                kept = uow.transactions.splits_for([parent_id])[parent_id]
+                uow.transactions.set_splits(
+                    parent_id,
+                    [
+                        replace(s, category_id=item_target) if s.category_id == category_id else s
+                        for s in kept
+                    ],
+                )
+            for plan in plans:
+                uow.plans.update(replace(plan, category_id=item_target))
+            uow.categories.delete(category_id)
+            uow.commit()
+        return len(entries) + len(items) + len(plans)
 
 
 class RenameCategory:

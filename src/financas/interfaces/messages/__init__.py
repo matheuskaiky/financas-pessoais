@@ -123,6 +123,12 @@ TRACKING_LABELS: dict[InvestmentTracking, str] = {
     InvestmentTracking.HOLDINGS: "Por aplicação",
 }
 
+# what the switch itself says, so the choice is clear without reading the manual
+TRACKING_OPTION_LABELS: dict[InvestmentTracking, str] = {
+    InvestmentTracking.HOLDINGS: "Controle por Notas/Aplicações (CDBs, fundos e ativos)",
+    InvestmentTracking.ACCOUNT: "Controle Global (saldo único da conta, sem detalhar ativos)",
+}
+
 HOLDING_STATUS_LABELS: dict[HoldingStatus, str] = {
     HoldingStatus.ACTIVE: "Ativa",
     HoldingStatus.REDEEMED: "Resgatada",
@@ -306,6 +312,20 @@ ERROR_MESSAGES: dict[str, str] = {
         "Esta transferência não pode ser editada aqui: pagamentos de fatura e movimentos de "
         "aplicações têm tela própria. Para corrigir, apague e lance de novo."
     ),
+    "CATEGORY_PROTECTED": (
+        "Esta categoria é usada pelo próprio sistema (transferências, estornos, “Não "
+        "categorizado”, “Outras receitas” e “Rendimentos”) e não pode ser excluída."
+    ),
+    "CHOOSE_REPLACEMENT": "Escolha a categoria que vai receber os lançamentos.",
+    "CATEGORY_REPLACEMENT_SAME": "Escolha outra categoria para receber os lançamentos.",
+    "REPLACEMENT_KIND_MISMATCH": (
+        "A categoria escolhida não aceita todos os lançamentos desta (despesas, receitas e "
+        "itens de despesas dividem categorias diferentes). Escolha outra."
+    ),
+    "NEUTRAL_NEEDS_EXPENSE_OR_INCOME": (
+        "Só categorias de despesa ou de receita podem ser neutras: as de movimentação já ficam "
+        "fora dos totais."
+    ),
     "TRANSFER_SIDES_CHANGED": (
         "Uma transferência não pode ganhar nem perder uma conta controlada: "
         "apague e lance de novo para corrigir."
@@ -345,8 +365,15 @@ ERROR_MESSAGES: dict[str, str] = {
         "O desconto precisa ser maior ou igual a zero e menor que o valor das parcelas."
     ),
     "DISCOUNT_RATE_OR_AMOUNT": "Informe a taxa de desconto ou o valor do desconto, não os dois.",
-    "TRACKING_IN_USE": (
-        "Não dá para trocar o controle enquanto houver avaliações ou aplicações no nível atual."
+    "TRACKING_HAS_HOLDINGS": (
+        "Esta conta possui {count} aplicação(ões) ativa(s). Para alternar para Controle Global, "
+        "é necessário encerrar ou excluir as aplicações existentes primeiro (ou marcar “Arquivar "
+        "as aplicações e trocar”, que as guarda no histórico, fora dos totais)."
+    ),
+    "TRACKING_HAS_VALUATIONS": (
+        "Esta conta possui {count} avaliação(ões) de saldo da conta inteira. Ao passar para "
+        "Controle por Notas elas ficam guardadas no histórico, mas deixam de contar: marque "
+        "“Trocar mesmo assim” para confirmar."
     ),
 }
 
@@ -391,6 +418,9 @@ FLASH_MESSAGES: dict[str, str] = {
     "budget": "Metas atualizadas.",
     "valuation": "Avaliação registrada.",
     "snapshot_deleted": "Registro de saldo removido.",
+    "category_neutral": "Categoria atualizada.",
+    "category_deleted": "Categoria excluída com sucesso.",
+    "category_group_updated": "Grupo da categoria atualizado.",
     "valuation_yield": "Avaliação registrada.",
     "flow": "Movimentação registrada.",
     "investment_settings": "Conta de investimento atualizada.",
