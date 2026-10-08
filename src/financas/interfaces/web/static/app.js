@@ -136,6 +136,7 @@ document.body.addEventListener("htmx:confirm", function (event) {
     const sync = function () {
       const checked = document.querySelector("input[name='kind']:checked");
       const kind = checked ? checked.value : "expense";
+      account.required = kind !== "transfer";  // a transfer picks its own two accounts
       Array.from(account.options).forEach(function (option) {
         if (!option.dataset.kinds) return;
         const allowed = option.dataset.kinds.split(" ").indexOf(kind) !== -1;

@@ -747,6 +747,27 @@ def test_merchant_is_stored_updated_and_counted(uow: UnitOfWork) -> None:
         assert work.transactions.merchant_counts() == [("Amazon", 2)]
 
 
+def test_merchant_usage_gives_the_count_and_the_latest_day_of_every_merchant(
+    uow: UnitOfWork,
+) -> None:
+    _, acc, cat = populate(uow)
+    rows = [
+        tx(1, acc, cat, D(2026, 8, 3), -500, merchant="Amazon"),
+        tx(2, acc, cat, D(2026, 8, 9), -700, merchant="Amazon"),
+        tx(3, acc, cat, D(2024, 1, 5), -900, merchant="Posto Antigo"),
+        tx(4, acc, cat, D(2026, 8, 6), -100),
+    ]
+    with uow as work:
+        work.transactions.add_many(rows)
+        work.commit()
+    with uow as work:
+        assert sorted(work.transactions.merchant_usage()) == [
+            ("Amazon", 2, D(2026, 8, 9)),
+            ("Posto Antigo", 1, D(2024, 1, 5)),
+        ]
+        assert work.transactions.merchant_usage("another account") == []
+
+
 def test_pending_review_counts_unmerchanted_or_uncategorized_expenses(uow: UnitOfWork) -> None:
     _, acc, cat = populate(uow)
     uncategorized = Category(

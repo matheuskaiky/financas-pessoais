@@ -86,6 +86,17 @@ def test_smart_suggestions_fill_the_form_from_the_pages_habits() -> None:
         "the list switches to income habits",
         "income arrives by ted",
         "income amount",
+        "transfers get their own habits",
+        "typing 'transf' finds the historical transfer",
+        "the transfer fills the origin",
+        "and the destination",
+        "and the note",
+        "the native datalist is dropped from the merchant field",
+        "an empty merchant field offers the catalogue, frequent first",
+        "'pao' matches 'Pão de Açúcar'",
+        "an old merchant is still offered",
+        "Enter picks the merchant without submitting the form",
+        "a merchant pick fills nothing else",
     ):
         assert f"PASS {name}" in report, name
 

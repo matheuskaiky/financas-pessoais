@@ -876,3 +876,23 @@ def test_a_card_purchase_with_no_description_is_named_by_its_category(
         )
     )
     assert plain.transactions[0].description == "Sem descrição"
+
+
+@pytest.mark.parametrize("account_id", ["", "   "])
+def test_an_entry_without_an_account_is_refused_and_creates_nothing(
+    uow: MemoryUnitOfWork, account_id: str
+) -> None:
+    with pytest.raises(DomainError) as exc:
+        RegisterTransaction(uow).execute(
+            RegisterTransactionCommand(account_id, D(2026, 7, 10), K.EXPENSE, 1_000, "x")
+        )
+    assert exc.value.code == "ACCOUNT_REQUIRED"
+    assert uow.transactions.list_between(D(2026, 1, 1), D(2026, 12, 31)) == []
+
+
+def test_an_entry_with_no_account_at_all_is_refused(uow: MemoryUnitOfWork) -> None:
+    with pytest.raises(DomainError) as exc:
+        RegisterTransaction(uow).execute(
+            RegisterTransactionCommand(None, D(2026, 7, 10), K.INCOME, 1_000, "x")  # type: ignore[arg-type]
+        )
+    assert exc.value.code == "ACCOUNT_REQUIRED"

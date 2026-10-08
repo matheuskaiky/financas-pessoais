@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -35,7 +36,7 @@ from financas.application.queries.investments import (
     ListHoldings,
     ListInvestments,
 )
-from financas.application.queries.merchants import ListMerchants
+from financas.application.queries.merchants import ListMerchants, ListMerchantSuggestions
 from financas.application.queries.plan_purchases import ListPlanPurchases
 from financas.application.queries.planning import (
     BudgetRange,
@@ -81,6 +82,8 @@ from financas.application.use_cases.catalog import (
     CreateCategoryCommand,
     CreateInstitution,
     CreateInstitutionCommand,
+    RenameAccount,
+    RenameInstitution,
     SetAccountActive,
     SetAppearance,
     SetAppearanceCommand,
@@ -357,6 +360,7 @@ def create_app(c: Container) -> FastAPI:
             notice = _valuation_notice(request) or messages.FLASH_MESSAGES["valuation"]
         context = {
             **context,
+            "account_invalid": error is not None and error.code == "ACCOUNT_REQUIRED",
             "error": messages.render_error(error) if error else None,
             "notice": notice,
             "backup_notice": backup_notice(),
@@ -672,7 +676,7 @@ def create_app(c: Container) -> FastAPI:
             "category_by_id": categories,
             "form": {
                 "kind": kind,
-                "account_id": form.get("account_id", default_account),
+                "account_id": form.get("account_id", ""),  # never pre-selected: the user picks
                 "from_account": form.get("from_account", default_account),
                 "to_account": form.get("to_account", ""),
                 "date": form.get("date", today().isoformat()),
@@ -689,7 +693,7 @@ def create_app(c: Container) -> FastAPI:
             # the habits of the last 180 days: the description field reads them without a request
             "suggestions": {
                 flow: suggestion_payload(flow, "", MAX_SUGGESTIONS)
-                for flow in ("expense", "income")
+                for flow in ("expense", "income", "transfer")
             },
             # the items of a split expense: always expense categories (the entry itself has none)
             "expense_categories": [
@@ -765,7 +769,10 @@ def create_app(c: Container) -> FastAPI:
                 "category_id": s.category_id,
                 "category_name": category_names.get(s.category_id or ""),
                 "account_id": s.account_id,
-                "account_name": account_names.get(s.account_id),
+                "account_name": account_names.get(s.account_id or ""),
+                "to_account_id": s.to_account_id,
+                "to_account_name": account_names.get(s.to_account_id or ""),
+                "holding_id": s.holding_id,
                 "payment_method": s.payment_method.value if s.payment_method else None,
                 "payment_label": method_messages.PAYMENT_METHOD_LABELS[s.payment_method]
                 if s.payment_method
@@ -778,9 +785,21 @@ def create_app(c: Container) -> FastAPI:
             for s in ListSuggestions(c.uow, c.clock).execute(flow, q, limit)
         ]
 
+    def merchant_payload(q: str = "", limit: int | None = 8) -> list[dict[str, object]]:
+        """The merchant catalogue for the autocomplete: every merchant, on any account."""
+        return [
+            {"name": m.name, "count": m.count, "last_on": m.last_on.isoformat()}
+            for m in ListMerchantSuggestions(c.uow, c.clock).execute(q, limit)
+        ]
+
+    templates.env.globals["merchant_catalog"] = lambda: merchant_payload("", None)
+
     @app.get("/entries/suggestions")
     def entry_suggestions(flow: str = "expense", q: str = "", limit: str = ""):
-        wanted = flow if flow in ("expense", "income") else "expense"
+        """``flow``: expense, income, transfer (descriptions) or merchant (the whole catalogue)."""
+        if flow == "merchant":
+            return JSONResponse(merchant_payload(q[:100], _opt_int(limit) or 8))
+        wanted = flow if flow in ("expense", "income", "transfer") else "expense"
         return JSONResponse(suggestion_payload(wanted, q[:100], _opt_int(limit) or 8))
 
     @app.get("/entries/method-field", response_class=HTMLResponse)
@@ -1002,6 +1021,54 @@ def create_app(c: Container) -> FastAPI:
         except DomainError as error:
             return render(request, "accounts.html", accounts_context(), error=error)
         return back("/accounts", "institution")
+
+    def rename_response(
+        request: Request, action: Callable[[], object], next_path: str
+    ) -> Response | RedirectResponse:
+        """Shared by the two rename routes: HTMX gets a redirect to the page it came from (the
+        new name shows everywhere there, with the flash) or a notice on error; a plain post gets
+        the usual redirect or the page with the error."""
+        target = next_path if next_path in {"/accounts", "/investments"} else "/accounts"
+        hx = request.headers.get("hx-request") == "true"
+        try:
+            action()
+        except DomainError as error:
+            if error.code == "NOT_FOUND":
+                raise
+            if hx:
+                return Response(
+                    "",
+                    headers={
+                        "HX-Reswap": "none",
+                        "HX-Trigger": json.dumps({"fp:notice": messages.render_error(error)}),
+                    },
+                )
+            return render(request, "accounts.html", accounts_context(), error=error)
+        if hx:
+            return Response("", headers={"HX-Redirect": f"{target}?ok=name_updated"})
+        return back(target, "name_updated")
+
+    @app.post("/institutions/{institution_id}/rename")
+    def rename_institution(
+        request: Request,
+        institution_id: str,
+        name: Annotated[str, Form()] = "",
+        next: Annotated[str, Form()] = "",
+    ):
+        return rename_response(
+            request, lambda: RenameInstitution(c.uow).execute(institution_id, name), next
+        )
+
+    @app.post("/accounts/{account_id}/rename")
+    def rename_account(
+        request: Request,
+        account_id: str,
+        name: Annotated[str, Form()] = "",
+        next: Annotated[str, Form()] = "",
+    ):
+        return rename_response(
+            request, lambda: RenameAccount(c.uow).execute(account_id, name), next
+        )
 
     @app.post("/accounts")
     async def add_account(

@@ -1002,7 +1002,10 @@ def test_framework_errors_are_pt_br_pages(client: TestClient, container: Contain
             "description": "x",
         },
     )
-    assert no_account.status_code == 400 and "Escolha a conta" in no_account.text
+    assert (
+        no_account.status_code == 400
+        and "Selecione uma conta para registrar o lançamento" in no_account.text
+    )
 
 
 def test_a_bad_image_does_not_leave_a_half_created_record(
@@ -2787,7 +2790,7 @@ def test_merchant_is_saved_shown_on_the_row_and_editable(
     assert "Cabo USB" in found and "Remédio" not in found
 
 
-def test_merchant_suggestions_route_lists_each_name_once_sorted_and_per_account(
+def test_merchant_suggestions_route_lists_each_name_once_sorted_for_every_account(
     client: TestClient, container: Container
 ) -> None:
     checking, _ = setup_accounts(client, container)
@@ -2797,7 +2800,14 @@ def test_merchant_suggestions_route_lists_each_name_once_sorted_and_per_account(
     assert response.status_code == 200 and "<html" not in response.text
     options = re.findall(r'<option value="([^"]+)"></option>', response.text)
     assert options == ["Ação Digital", "Amazon", "Uber", "Zé do Pão"]
-    assert client.get("/merchants/suggestions?account=nope").text.strip() == ""
+    # merchants belong to the user, not to an account: no account narrows the catalogue
+    assert (
+        re.findall(
+            r'<option value="([^"]+)"></option>',
+            client.get("/merchants/suggestions?account=nope").text,
+        )
+        == options
+    )
     assert "Uber" in client.get(f"/merchants/suggestions?account={checking}").text
 
 
@@ -3994,3 +4004,125 @@ def test_an_overdrawn_account_and_a_missing_balance_are_not_hidden(
     response = client.get("/entries")
     assert 'data-day-balance="neg"' in response.text  # 100 - 300: overdrawn, in the danger tone
     assert "day-net--neg" in response.text and "Gastos do dia: R$ 300,00" in visible(response)
+
+
+def test_the_quick_form_loads_with_no_account_chosen_and_asks_for_one(
+    client: TestClient, container: Container
+) -> None:
+    checking, _ = setup_accounts(client, container)
+    add_expense(client, checking, description="Almoço")  # a "last used" account now exists
+    page = client.get("/entries").text
+    select = page.split('name="account_id"')[1].split("</select>")[0]
+    assert '<option value="" disabled selected hidden>Selecione a conta…</option>' in select
+    assert "required" in page.split('name="account_id"')[0][-80:] + select[:120]
+    assert not re.search(
+        r'<option value="[0-9a-f]{32}"[^>]*\bselected\b', select
+    )  # none pre-picked
+
+
+def test_submitting_without_an_account_is_refused_and_keeps_what_was_typed(
+    client: TestClient, container: Container
+) -> None:
+    checking, _ = setup_accounts(client, container)
+    refused = client.post(
+        "/entries",
+        data={
+            "kind": "expense",
+            "date": dt.date.today().isoformat(),
+            "amount": "12,34",
+            "description": "Padaria",
+            "account_id": "",
+        },
+    )
+    assert refused.status_code == 400
+    assert "Selecione uma conta para registrar o lançamento." in refused.text
+    assert 'class="is-invalid"' in refused.text and 'aria-invalid="true"' in refused.text
+    assert 'value="Padaria"' in refused.text and "12,34" in refused.text  # nothing was lost
+    with container.uow as work:
+        assert work.transactions.list_by_account(checking) == []
+    ok = client.post(
+        "/entries",
+        data={
+            "kind": "expense",
+            "date": dt.date.today().isoformat(),
+            "amount": "12,34",
+            "description": "Padaria",
+            "account_id": checking,
+        },
+    )
+    assert ok.status_code == 303
+
+
+def test_renaming_an_institution_over_http_shows_everywhere(
+    client: TestClient, container: Container
+) -> None:
+    setup_accounts(client, container)
+    with container.uow as work:
+        inst = work.institutions.list_all()[0]
+    page = client.get("/accounts").text
+    assert f'action="/institutions/{inst.id}/rename"' in page and "Nome da instituição" in page
+    done = client.post(f"/institutions/{inst.id}/rename", data={"name": "  Inter Empresas "})
+    assert done.status_code == 303 and "ok=name_updated" in done.headers["location"]
+    with container.uow as work:
+        stored = work.institutions.get(inst.id)
+    assert stored and stored.name == "Inter Empresas" and stored.slug == inst.slug
+    accounts = client.get("/accounts?ok=name_updated")
+    assert "Inter Empresas" in accounts.text and "Nome atualizado com sucesso." in accounts.text
+    assert "Banco do Brasil" not in accounts.text.split("Nova instituição")[0]
+    empty = client.post(f"/institutions/{inst.id}/rename", data={"name": "   "})
+    assert empty.status_code == 400 and "Informe o nome da instituição" in empty.text
+
+
+def test_renaming_an_account_updates_entries_accounts_and_investments(
+    client: TestClient, container: Container
+) -> None:
+    checking, savings = setup_accounts(client, container)
+    add_expense(client, checking, description="Mercado")
+    client.post(
+        "/entries",
+        data={
+            "kind": "transfer",
+            "date": dt.date.today().isoformat(),
+            "amount": "100,00",
+            "from_account": checking,
+            "to_account": savings,
+        },
+    )
+    done = client.post(f"/accounts/{checking}/rename", data={"name": "Conta Principal"})
+    assert done.status_code == 303
+    entries = visible(client.get("/entries"))
+    assert "Conta Principal" in entries and "↔ Aporte: Caixinha" in entries  # live, by id
+    page = client.get("/entries").text
+    labels = re.findall(r'<span class="c-acct">([^<]*)</span>', page)
+    assert sorted(labels) == [
+        "Caixinha",
+        "Conta Principal",
+        "Conta Principal",
+    ]  # the expense and one leg
+    # the generated description of the transfer is history (data), so it keeps the old name
+    assert "Transferência: Conta Corrente → Caixinha" in entries
+    assert "Conta Principal" in client.get("/accounts").text
+    invest = client.post(
+        f"/accounts/{savings}/rename", data={"name": "Inter Invest", "next": "/investments"}
+    )
+    assert invest.status_code == 303 and invest.headers["location"].startswith("/investments")
+    page = client.get("/investments").text
+    assert "Inter Invest" in page and "Caixinha" not in page
+    assert 'action="/accounts/' + savings + '/rename"' in page  # the form lives in the settings
+
+
+def test_the_rename_forms_work_through_htmx_and_report_errors_as_notices(
+    client: TestClient, container: Container
+) -> None:
+    _, savings = setup_accounts(client, container)
+    ok = client.post(
+        f"/accounts/{savings}/rename", data={"name": "Reserva", "next": "/investments"}, headers=HX
+    )
+    assert ok.status_code == 200 and ok.headers["hx-redirect"] == "/investments?ok=name_updated"
+    dup = client.post(f"/accounts/{savings}/rename", data={"name": "conta corrente"}, headers=HX)
+    assert dup.headers["hx-reswap"] == "none" and "Já existe uma conta" in dup.headers[
+        "hx-trigger"
+    ].encode().decode("unicode_escape")
+    with container.uow as work:
+        stored = work.accounts.get(savings)
+    assert stored and stored.nickname == "Reserva"

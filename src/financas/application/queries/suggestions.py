@@ -1,9 +1,12 @@
 """Smart suggestions for the entry form: what the user habitually enters, no model involved.
 
 Definitions (each one has a test):
-- The history is the last ``WINDOW_DAYS`` days of **expenses and incomes** (transfers, refunds,
-  refunded purchases and installments are not habits). A habit is a group of entries with the same
-  description (ignoring case and accents), category, account and payment method.
+- The history is the last ``WINDOW_DAYS`` days of **expenses and incomes** (refunds, refunded
+  purchases and installments are not habits). **Transfers** have their own flow: they are rarer, so
+  the window is ``TRANSFER_WINDOW_DAYS``; each transfer counts once (not per leg), statement
+  payments are left out, and a habit is the same description between the same two accounts.
+  A habit of the other flows is a group of entries with the same description (ignoring case and
+  accents), category, account and payment method.
 - ``score`` = the sum, over the group's entries, of ``0.5 ** (age_in_days / HALF_LIFE_DAYS)``:
   frequency weighted by recency, so a lunch eaten 5 times last month beats one eaten 8 times
   four months ago. Ties go to the more recent, then to the description.
@@ -29,20 +32,28 @@ MIN_MODE_SHARE = 0.6
 MIN_MODE_COUNT = 3
 DEFAULT_LIMIT = 8
 MAX_LIMIT = 50
-FLOWS = {"expense": TransactionKind.EXPENSE, "income": TransactionKind.INCOME}
+TRANSFER_WINDOW_DAYS = 730
+TRANSFER_HALF_LIFE_DAYS = 90
+FLOWS = {
+    "expense": TransactionKind.EXPENSE,
+    "income": TransactionKind.INCOME,
+    "transfer": TransactionKind.TRANSFER,
+}
 
 
 @dataclass(frozen=True)
 class Suggestion:
     description: str  # the spelling of the most recent entry of the group
     flow: str  # "expense" or "income"
-    category_id: str | None  # ``None``: an itemized entry
-    account_id: str
+    category_id: str | None  # ``None``: an itemized entry (and always for a transfer)
+    account_id: str | None  # a transfer's origin; ``None`` when it left an untracked account
     payment_method: PaymentMethod | None
     habitual_amount_cents: int | None  # a positive magnitude
     count: int
     last_on: dt.date
     score: float
+    to_account_id: str | None = None  # transfers only: the destination (``None``: untracked)
+    holding_id: str | None = None  # transfers only: the note the money went into or came from
 
 
 def habitual_amount(amounts: list[int]) -> int | None:
@@ -57,6 +68,59 @@ def habitual_amount(amounts: list[int]) -> int | None:
     return None
 
 
+def _rank_transfers(
+    entries: Iterable[Transaction], today: dt.date, wanted: str, limit: int
+) -> list[Suggestion]:
+    by_transfer: dict[str, list[Transaction]] = defaultdict(list)
+    for t in entries:
+        if t.kind is TransactionKind.TRANSFER and t.transfer_id:
+            by_transfer[t.transfer_id].append(t)
+    groups: dict[tuple[str, str | None, str | None], list[tuple[Transaction, str | None]]] = (
+        defaultdict(list)
+    )
+    for legs in by_transfer.values():
+        if any(leg.statement_id for leg in legs):  # a statement payment is not a habit
+            continue
+        out = next((leg for leg in legs if leg.amount_cents < 0), None)
+        inc = next((leg for leg in legs if leg.amount_cents > 0), None)
+        lead = out or inc
+        if lead is None or not lead.description:
+            continue
+        if wanted and wanted not in lead.description_search:
+            continue
+        if (today - lead.posted_on).days > TRANSFER_WINDOW_DAYS:
+            continue
+        key = (
+            lead.description_search,
+            out.account_id if out else None,
+            inc.account_id if inc else None,
+        )
+        groups[key].append((lead, next((leg.holding_id for leg in legs if leg.holding_id), None)))
+    ranked: list[Suggestion] = []
+    for (_, from_id, to_id), rows in groups.items():
+        newest, holding_id = max(rows, key=lambda r: (r[0].posted_on, r[0].id))
+        score = sum(
+            0.5 ** (max((today - t.posted_on).days, 0) / TRANSFER_HALF_LIFE_DAYS) for t, _ in rows
+        )
+        ranked.append(
+            Suggestion(
+                newest.description,
+                "transfer",
+                None,
+                from_id,
+                None,
+                habitual_amount([abs(t.amount_cents) for t, _ in rows]),
+                len(rows),
+                newest.posted_on,
+                round(score, 6),
+                to_id,
+                holding_id,
+            )
+        )
+    ranked.sort(key=lambda s: (-s.score, -s.last_on.toordinal(), s.description))
+    return ranked[: max(1, min(limit, MAX_LIMIT))]
+
+
 def rank_suggestions(
     entries: Iterable[Transaction],
     today: dt.date,
@@ -66,6 +130,8 @@ def rank_suggestions(
 ) -> list[Suggestion]:
     kind = FLOWS[flow]
     wanted = normalize_search(q)
+    if kind is TransactionKind.TRANSFER:
+        return _rank_transfers(entries, today, wanted, limit)
     groups: dict[tuple[str, str | None, str, PaymentMethod | None], list[Transaction]] = (
         defaultdict(list)
     )
@@ -108,6 +174,7 @@ class ListSuggestions:
         if flow not in FLOWS:
             return []
         today = self._clock.today()
+        window = TRANSFER_WINDOW_DAYS if flow == "transfer" else WINDOW_DAYS
         with self._uow as uow:
-            entries = uow.transactions.list_between(today - dt.timedelta(days=WINDOW_DAYS), today)
+            entries = uow.transactions.list_between(today - dt.timedelta(days=window), today)
         return rank_suggestions(entries, today, flow, q, limit)

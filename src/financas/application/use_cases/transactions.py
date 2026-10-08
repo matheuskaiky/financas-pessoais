@@ -97,6 +97,8 @@ class RegisterTransaction:
     def execute(self, cmd: RegisterTransactionCommand) -> Transaction:
         if cmd.kind is TransactionKind.TRANSFER:
             raise DomainError("USE_TRANSFER_FOR_TRANSFERS")
+        if not cmd.account_id or not cmd.account_id.strip():
+            raise DomainError("ACCOUNT_REQUIRED")  # an entry never lands in a guessed account
         magnitude = _magnitude(cmd.amount_cents)
         description = clean_text(cmd.description)  # blank: the category names the entry (below)
         amount = -magnitude if cmd.kind is TransactionKind.EXPENSE else magnitude

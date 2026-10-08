@@ -3,7 +3,6 @@
 {% from "_ui.html" import odometer, state_empty %}
 {% from "_selection.html" import sel_toolbar, sel_dock %}
 {% block title %}Lançamentos{% endblock %}
-{% block head %}<script src="/static/suggestions.js" defer></script>{% endblock %}
 {% macro filter_url(extra) -%}
 /entries?month={{ month_value }}{% for k, v in filters.items() if v and k not in extra %}&{{ k }}={{ v|urlencode }}{% endfor %}{% for k, v in extra.items() if v %}&{{ k }}={{ v|urlencode }}{% endfor %}
 {%- endmacro %}
@@ -132,11 +131,11 @@
 
       <div class="pair">
       <label class="field only-entry"><span>Conta ou cartão</span>
-        <select name="account_id" data-entry-account>
-          <option value="" disabled {{ 'selected' if not form.account_id }}>Escolha…</option>
+        <select name="account_id" id="account_id" data-entry-account {{ 'required' if (form.kind or 'expense') != 'transfer' }}{% if account_invalid %} class="is-invalid" aria-invalid="true" aria-describedby="account-help"{% endif %}>
+          <option value="" disabled {{ 'selected' if not form.account_id }} hidden>Selecione a conta…</option>
           {# a card takes purchases and refunds, never income: the options follow the chosen type #}
           {% for a in entry_accounts %}{% set kinds = 'expense refund' if a.kind.value == 'credit_card' else 'expense income refund' %}<option value="{{ a.id }}" data-kinds="{{ kinds }}" data-account-kind="{{ a.kind.value }}" {{ 'selected' if form.account_id == a.id and (form.kind or 'expense') in kinds.split() }} {{ 'hidden disabled' if (form.kind or 'expense') not in kinds.split() }}>{{ a.nickname }} · {{ 'cartão' if a.kind.value == 'credit_card' else institutions[a.institution_id].name }}</option>{% endfor %}
-        </select></label>
+        </select>{% if account_invalid %}<small class="hint" id="account-help" data-tone="error" role="alert">Selecione uma conta para registrar o lançamento.</small>{% endif %}</label>
 
       <label class="field"><span>Data</span><input type="date" name="date" value="{{ form.date }}" required></label>
       </div>

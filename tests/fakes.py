@@ -219,6 +219,14 @@ class MemoryTransactions:
             and (not t.merchant or t.category_id == uncategorized_category_id)
         )
 
+    def merchant_usage(self, account_id: str | None = None) -> list[tuple[str, int, dt.date]]:
+        usage: dict[str, tuple[int, dt.date]] = {}
+        for t in self.items.values():
+            if t.merchant and (account_id is None or t.account_id == account_id):
+                count, last = usage.get(t.merchant, (0, t.posted_on))
+                usage[t.merchant] = (count + 1, max(last, t.posted_on))
+        return [(name, count, last) for name, (count, last) in usage.items()]
+
     def merchant_counts(self, account_id: str | None = None) -> list[tuple[str, int]]:
         counts: dict[str, int] = {}
         for t in self.items.values():

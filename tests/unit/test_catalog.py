@@ -522,3 +522,102 @@ def test_changing_the_group_follows_the_kind(uow: MemoryUnitOfWork) -> None:
         SetCategoryGroup(uow).execute(food.id, CategoryGroup.INCOME)
     assert code(exc) == "CATEGORY_GROUP_KIND_MISMATCH"
     assert uow.categories.get(food.id).group is CategoryGroup.ESSENTIAL  # type: ignore[union-attr]
+
+
+# --- renaming institutions and accounts ---
+
+
+def test_renaming_an_institution_trims_it_and_keeps_the_slug(
+    uow: MemoryUnitOfWork, institution: Institution
+) -> None:
+    from financas.application.use_cases.catalog import RenameInstitution
+
+    renamed = RenameInstitution(uow).execute(institution.id, "  Banco do Brasil Empresas  ")
+    assert renamed.name == "Banco do Brasil Empresas" and renamed.slug == institution.slug
+    stored = uow.institutions.get(institution.id)
+    assert stored and stored.name == "Banco do Brasil Empresas"
+
+
+@pytest.mark.parametrize("name", ["", "   ", "\t\n"])
+def test_an_empty_institution_name_is_refused(
+    uow: MemoryUnitOfWork, institution: Institution, name: str
+) -> None:
+    from financas.application.use_cases.catalog import RenameInstitution
+
+    with pytest.raises(DomainError) as exc:
+        RenameInstitution(uow).execute(institution.id, name)
+    assert code(exc) == "INSTITUTION_NAME_REQUIRED"
+    stored = uow.institutions.get(institution.id)
+    assert stored and stored.name == institution.name
+
+
+def test_an_institution_name_cannot_repeat_another_ignoring_case_and_accents(
+    uow: MemoryUnitOfWork, institution: Institution
+) -> None:
+    from financas.application.use_cases.catalog import RenameInstitution
+
+    other = CreateInstitution(uow).execute(CreateInstitutionCommand(name="Itaú"))
+    with pytest.raises(DomainError) as exc:
+        RenameInstitution(uow).execute(other.id, "BANCO DO BRASIL")
+    assert code(exc) == "DUPLICATE_INSTITUTION_NAME"
+    assert RenameInstitution(uow).execute(other.id, "ITAU").name == "ITAU"  # its own name is fine
+
+
+def test_renaming_a_checking_account_changes_only_its_name(
+    uow: MemoryUnitOfWork, checking: Account
+) -> None:
+    from financas.application.use_cases.catalog import RenameAccount
+
+    renamed = RenameAccount(uow).execute(checking.id, "  Conta Principal ")
+    assert renamed.nickname == "Conta Principal"
+    assert (renamed.id, renamed.kind, renamed.institution_id) == (
+        checking.id,
+        checking.kind,
+        checking.institution_id,
+    )
+
+
+def test_renaming_an_investment_account_keeps_holdings_valuations_and_balance(
+    uow: MemoryUnitOfWork, savings: Account, checking: Account
+) -> None:
+    from fakes import FixedClock
+    from financas.application.queries.investments import ListInvestments
+    from financas.application.use_cases.balances import RecordBalance, RecordBalanceCommand
+    from financas.application.use_cases.catalog import RenameAccount
+
+    RecordBalance(uow).execute(RecordBalanceCommand(savings.id, dt.date(2026, 7, 1), 123_456))
+    before = ListInvestments(uow, FixedClock(dt.date(2026, 7, 2)), 35).execute()
+    RenameAccount(uow).execute(savings.id, "Inter Invest")
+    after = ListInvestments(uow, FixedClock(dt.date(2026, 7, 2)), 35).execute()
+    assert [a.account.nickname for a in after.accounts] == ["Inter Invest"]
+    assert (
+        [a.current_value_cents for a in after.accounts]
+        == [a.current_value_cents for a in before.accounts]
+        == [123_456]
+    )
+    assert len(uow.anchors.list_for_account(savings.id)) == 1  # the valuation stayed
+
+
+@pytest.mark.parametrize("name", ["", "  "])
+def test_an_empty_account_name_is_refused_for_every_kind(
+    uow: MemoryUnitOfWork, checking: Account, savings: Account, card: Account, name: str
+) -> None:
+    from financas.application.use_cases.catalog import RenameAccount
+
+    for account in (checking, savings, card):
+        with pytest.raises(DomainError) as exc:
+            RenameAccount(uow).execute(account.id, name)
+        assert code(exc) == "ACCOUNT_NAME_REQUIRED"
+
+
+def test_an_account_name_cannot_repeat_another_ignoring_case_and_accents(
+    uow: MemoryUnitOfWork, checking: Account, savings: Account
+) -> None:
+    from financas.application.use_cases.catalog import RenameAccount
+
+    with pytest.raises(DomainError) as exc:
+        RenameAccount(uow).execute(savings.id, "conta CORRENTE")
+    assert code(exc) == "DUPLICATE_ACCOUNT_NAME"
+    with pytest.raises(DomainError) as exc:
+        RenameAccount(uow).execute("nope", "Qualquer")
+    assert code(exc) == "NOT_FOUND"

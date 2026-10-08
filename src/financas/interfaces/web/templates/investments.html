@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import avatar, dot %}
+{% from "_macros.html" import avatar, dot, rename_form %}
 {% from "_ui.html" import odometer, stroke_gauge, delta_chip, state_empty %}
 {% set palette = ["#0F5C45", "#D9B25F", "#2B7A8C", "#4FB08A", "#A94A58"] %}
 {% block title %}Investimentos{% endblock %}
@@ -69,6 +69,7 @@
               <label class="field"><span>Data de referência</span><input type="date" name="date" value="{{ today }}" required></label>
               <label class="field"><span>Novo saldo bruto</span><span class="money-field"><span class="cur" aria-hidden="true">{{ config.currency_symbol }}</span><input type="text" name="gross" inputmode="decimal" placeholder="0,00" required></span></label>
               <button type="submit" class="secondary">Salvar</button></form></details>{% endif %}
+          <details><summary>Renomear conta</summary>{{ rename_form('/accounts/' ~ v.account.id ~ '/rename', v.account.nickname, 'Nome da conta', '/investments') }}</details>
           <details><summary>Ajustes</summary>
             <form method="post" action="/investments/{{ v.account.id }}/settings" class="row-form">
               <label class="field"><span>Classe</span>
