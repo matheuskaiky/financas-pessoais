@@ -134,6 +134,7 @@ from financas.domain.models import (
     TransactionKind,
 )
 from financas.domain.money import YearMonth, format_brl, parse_brl
+from financas.domain.rules import validate_group_kind
 from financas.domain.services.images import MAX_IMAGE_BYTES, detect_image_type
 from financas.domain.services.splits import allocations, split_ids
 from financas.domain.services.text import normalize_search
@@ -2031,6 +2032,19 @@ def create_app(c: Container) -> FastAPI:
         )
 
     # --- categories ----------------------------------------------------------------------------
+
+    def groups_for_kind(kind: CategoryKind) -> list[CategoryGroup]:
+        """The groups a category of ``kind`` may sit in (the rule of ``validate_group_kind``)."""
+        allowed: list[CategoryGroup] = []
+        for g in CategoryGroup:
+            try:
+                validate_group_kind(g, kind)
+            except DomainError:
+                continue
+            allowed.append(g)
+        return allowed
+
+    templates.env.globals["groups_for_kind"] = groups_for_kind
 
     def categories_context() -> dict[str, object]:
         return {**lookups(), "groups": list(CategoryGroup), "kinds": list(CategoryKind)}

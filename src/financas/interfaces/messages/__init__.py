@@ -312,6 +312,16 @@ ERROR_MESSAGES: dict[str, str] = {
         "Esta transferência não pode ser editada aqui: pagamentos de fatura e movimentos de "
         "aplicações têm tela própria. Para corrigir, apague e lance de novo."
     ),
+    "CATEGORY_PROTECTED": (
+        "Esta categoria é usada pelo próprio sistema (transferências, estornos, “Não "
+        "categorizado”, “Outras receitas” e “Rendimentos”) e não pode ser excluída."
+    ),
+    "CHOOSE_REPLACEMENT": "Escolha a categoria que vai receber os lançamentos.",
+    "CATEGORY_REPLACEMENT_SAME": "Escolha outra categoria para receber os lançamentos.",
+    "REPLACEMENT_KIND_MISMATCH": (
+        "A categoria escolhida não aceita todos os lançamentos desta (despesas, receitas e "
+        "itens de despesas dividem categorias diferentes). Escolha outra."
+    ),
     "NEUTRAL_NEEDS_EXPENSE_OR_INCOME": (
         "Só categorias de despesa ou de receita podem ser neutras: as de movimentação já ficam "
         "fora dos totais."
@@ -409,6 +419,8 @@ FLASH_MESSAGES: dict[str, str] = {
     "valuation": "Avaliação registrada.",
     "snapshot_deleted": "Registro de saldo removido.",
     "category_neutral": "Categoria atualizada.",
+    "category_deleted": "Categoria excluída com sucesso.",
+    "category_group_updated": "Grupo da categoria atualizado.",
     "valuation_yield": "Avaliação registrada.",
     "flow": "Movimentação registrada.",
     "investment_settings": "Conta de investimento atualizada.",

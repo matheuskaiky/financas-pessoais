@@ -216,6 +216,10 @@ class SqlCategories:
         rows = self._s.scalars(sa.select(CategoryRow).order_by(sa.text("categories.rowid")))
         return [_category(r) for r in rows]
 
+    def delete(self, category_id: str) -> None:
+        self._s.execute(sa.delete(CategoryRow).where(CategoryRow.id == category_id))
+        self._s.flush()
+
 
 class SqlTransactions:
     def __init__(self, session: Session) -> None:
@@ -231,6 +235,25 @@ class SqlTransactions:
 
     def delete(self, transaction_id: str) -> None:
         self._s.execute(sa.delete(TransactionRow).where(TransactionRow.id == transaction_id))
+
+    def list_by_category(self, category_id: str) -> list[Transaction]:
+        rows = self._s.scalars(
+            sa.select(TransactionRow)
+            .where(TransactionRow.category_id == category_id)
+            .order_by(sa.text("transactions.rowid"))
+        )
+        return [_transaction(r) for r in rows]
+
+    def splits_by_category(self, category_id: str) -> list[TransactionSplit]:
+        rows = self._s.scalars(
+            sa.select(TransactionSplitRow)
+            .where(TransactionSplitRow.category_id == category_id)
+            .order_by(sa.text("transaction_splits.rowid"))
+        )
+        return [
+            TransactionSplit(r.id, r.transaction_id, r.description, r.category_id, r.amount_cents)
+            for r in rows
+        ]
 
     def list_by_transfer(self, transfer_id: str) -> list[Transaction]:
         rows = self._s.scalars(

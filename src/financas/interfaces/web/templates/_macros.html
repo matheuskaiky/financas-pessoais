@@ -55,6 +55,9 @@
   </span></div>
 {% endmacro %}
 
+{# An entry with no category must say so: never a blank cell. #}
+{% macro uncategorized_chip() %}<span class="badge badge--subtle badge-uncategorized" data-uncategorized>Não categorizado</span>{% endmacro %}
+
 {% macro dot(color) %}<span class="dot" style="background: {{ color }}" aria-hidden="true"></span>{% endmacro %}
 
 {# Color picker (static/color-picker.js): swatch that opens the system dialog, HEX text (the field that is posted;

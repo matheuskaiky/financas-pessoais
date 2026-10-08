@@ -30,7 +30,13 @@ from financas.application.use_cases.cards import (
     UpdateInvoicePayment,
     UpdatePaymentCommand,
 )
-from financas.application.use_cases.catalog import RenameCategory
+from financas.application.use_cases.catalog import (
+    PROTECTED_CATEGORY_SLUGS,
+    DeleteCategory,
+    GetCategoryUsage,
+    RenameCategory,
+    SetCategoryGroup,
+)
 from financas.application.use_cases.merge import MergeCommand, MergeTransactions
 from financas.application.use_cases.transactions import (
     EntryEditState,
@@ -50,6 +56,7 @@ from financas.domain.models import (
     TransactionKind,
 )
 from financas.domain.money import parse_brl
+from financas.domain.services.text import normalize_search
 from financas.interfaces import messages
 from financas.interfaces.formatting import format_decimal_comma, parse_date, parse_percent_bps
 from financas.interfaces.web.payment_dates import payment_window
@@ -147,6 +154,91 @@ def register(app: FastAPI, ctx: WebContext) -> None:
                 notice=messages.FLASH_MESSAGES["category_renamed"],
             )
         return ctx.back("/categories", "category_renamed")
+
+    @app.post("/categories/{category_id}/group")
+    def category_group(request: Request, category_id: str, group: Annotated[str, Form()] = ""):
+        try:
+            SetCategoryGroup(c.uow).execute(category_id, ctx.enum_of(CategoryGroup, group))
+        except DomainError as error:
+            if error.code == "NOT_FOUND":
+                raise
+            if htmx(request):
+                return category_row(
+                    request, category_id, editing=False, notice=messages.render_error(error)
+                )
+            context = {**ctx.lookups(), "groups": list(CategoryGroup), "kinds": list(CategoryKind)}
+            return ctx.render(request, "categories.html", context, error=error)
+        if htmx(request):
+            return category_row(
+                request,
+                category_id,
+                editing=False,
+                notice=messages.FLASH_MESSAGES["category_group_updated"],
+            )
+        return ctx.back("/categories", "category_group_updated")
+
+    # --- categories: delete, with a place for what is filed under them --------------------------
+
+    def delete_dialog(
+        request: Request, category_id: str, error: str | None = None, mode: str = "move"
+    ) -> Response:
+        with c.uow as work:
+            category = work.categories.get(category_id)
+        if category is None:
+            return Response("Categoria não encontrada.", status_code=NOT_FOUND)
+        usage = GetCategoryUsage(c.uow).execute(category_id)
+        others = sorted(
+            (x for x in ctx.lookups()["categories"] if x.id != category_id),
+            key=lambda x: normalize_search(x.name),
+        )
+        return fragment(
+            request,
+            "_category_delete_dialog.html",
+            {
+                "c": category,
+                "usage": usage,
+                "others": others,
+                "error": error,
+                "mode": mode,
+                "protected": category.slug in PROTECTED_CATEGORY_SLUGS,
+            },
+        )
+
+    @app.get("/categories/{category_id}/delete-dialog", response_class=HTMLResponse)
+    def category_delete_dialog(request: Request, category_id: str):
+        return delete_dialog(request, category_id)
+
+    @app.post("/categories/{category_id}/delete")
+    def category_delete(
+        request: Request,
+        category_id: str,
+        mode: Annotated[str, Form()] = "move",
+        replacement_id: Annotated[str, Form()] = "",
+    ):
+        try:
+            usage = GetCategoryUsage(c.uow).execute(category_id)
+            if usage.total and mode == "move" and not replacement_id:
+                raise DomainError("CHOOSE_REPLACEMENT")
+            DeleteCategory(c.uow).execute(
+                category_id, replacement_id if usage.total and mode == "move" else None
+            )
+        except DomainError as error:
+            if error.code == "NOT_FOUND":
+                raise
+            if htmx(request):
+                return delete_dialog(request, category_id, messages.render_error(error), mode)
+            context = {**ctx.lookups(), "groups": list(CategoryGroup), "kinds": list(CategoryKind)}
+            return ctx.render(request, "categories.html", context, error=error)
+        if htmx(request):  # the row is gone: an empty swap removes it, the notice says so
+            return Response(
+                "",
+                headers={
+                    "HX-Trigger": json.dumps(
+                        {"fp:notice": messages.FLASH_MESSAGES["category_deleted"]}
+                    )
+                },
+            )
+        return ctx.back("/categories", "category_deleted")
 
     # --- entries: edit in place (from the entries list, or from a statement on /cards) ---------
 
