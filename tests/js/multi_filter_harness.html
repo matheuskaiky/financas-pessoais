@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Multi-select filters of /entries (app.js)</title>
+</head>
+<body>
+<form id="f" action="/entries" method="get">
+  <details data-multi-filter id="accounts" open>
+    <summary>Contas</summary>
+    <div><button type="button" data-multi-all>Selecionar todas</button><button type="button" data-multi-none>Limpar</button>
+      <label><input type="checkbox" name="account" value="a1"> A1</label>
+      <label><input type="checkbox" name="account" value="a2"> A2</label>
+      <label><input type="checkbox" name="account" value="a3"> A3</label></div>
+  </details>
+</form>
+<p id="elsewhere">outside</p>
+<pre id="out">running</pre>
+<script>
+window.addEventListener("error", (e) => { document.getElementById("out").textContent = "FAIL harness crashed :: " + e.message + "\nDONE 1"; });
+</script>
+<script src="../../src/financas/interfaces/web/static/money-mask.js"></script>
+<script src="../../src/financas/interfaces/web/static/app.js"></script>
+<script>
+window.addEventListener("load", () => {
+  const results = [];
+  const check = (name, got, want) => results.push((got === want ? "PASS " : "FAIL ") + name + (got === want ? "" : " :: got " + JSON.stringify(got) + " want " + JSON.stringify(want)));
+  const $ = (id) => document.getElementById(id), form = $("f"), group = $("accounts");
+  let submits = 0;
+  form.requestSubmit = () => { submits += 1; };  // the real one navigates away: count it instead
+  const boxes = () => Array.from(group.querySelectorAll("input[type=checkbox]"));
+  const tick = (i) => { boxes()[i].checked = !boxes()[i].checked; boxes()[i].dispatchEvent(new Event("change", { bubbles: true })); };
+  const settle = (fn) => new Promise((r) => { fn(); setTimeout(r, 30); });
+  (async () => {
+    await settle(() => { document.querySelector("[data-multi-all]").click(); });
+    check("select all ticks every account", boxes().every((b) => b.checked), true);
+    await settle(() => { document.querySelector("[data-multi-none]").click(); });
+    check("clear unticks them", boxes().some((b) => b.checked), false);
+    check("ticking alone does not submit", submits, 0);
+    await settle(() => { tick(0); tick(2); });
+    check("two ticks, still no submit while open", submits, 0);
+    await settle(() => { $("elsewhere").click(); });
+    check("clicking away closes the dropdown", group.open, false);
+    check("and applies the changed selection once", submits, 1);
+    await settle(() => { group.open = true; });
+    await settle(() => { group.open = false; });
+    check("closing without a change does not submit again", submits, 1);
+    await settle(() => { group.open = true; });
+    await settle(() => { tick(1); });
+    await settle(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    check("Escape closes and applies too", group.open === false && submits === 2, true);
+    const failed = results.filter((r) => r.startsWith("FAIL")).length;
+    $("out").textContent = results.join("\n") + "\nDONE " + failed;
+  })();
+});
+</script>
+</body>
+</html>

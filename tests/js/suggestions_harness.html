@@ -8,6 +8,12 @@
 <form id="f" class="quick-form">
   <input type="radio" name="kind" value="expense" id="k-expense" checked>
   <input type="radio" name="kind" value="income" id="k-income">
+  <input type="radio" name="kind" value="transfer" id="k-transfer">
+  <select name="from_account" id="from"><option value="">Conta não controlada</option><option value="acc-bank">Conta BB</option><option value="acc-sav">Poupança</option></select>
+  <select name="to_account" id="to"><option value="">Conta não controlada</option><option value="acc-bank">Conta BB</option><option value="acc-sav">Poupança</option></select>
+  <select name="holding_id" id="holding"><option value="" data-free>Saldo livre</option><option value="h-cdb" data-account="acc-sav">CDB Inter</option></select>
+  <label class="suggest-host"><input type="text" name="merchant" id="merchant" list="merchants-list" data-suggest-merchant role="combobox"><ul id="merchant-list" class="suggest-list" role="listbox" hidden></ul></label>
+  <datalist id="merchants-list"><option value="Amazon"></option></datalist>
   <label class="suggest-host"><input type="text" name="description" id="description" data-suggest role="combobox" aria-expanded="false" aria-controls="description-suggestions"><ul id="description-suggestions" class="suggest-list" role="listbox" hidden></ul></label>
   <select name="category_id" id="category"><option value="">Auto</option><option value="cat-food">Alimentação</option><option value="cat-salary">Salário</option></select>
   <select name="account_id" id="account" data-entry-account>
@@ -28,10 +34,19 @@
     {"description": "Almoço Restaurante Central", "flow": "expense", "category_id": "cat-food", "category_name": "Alimentação", "account_id": "acc-card", "account_name": "Cartão", "payment_method": "cartao_credito", "payment_label": "Cartão de crédito", "habitual_amount_cents": 3500, "habitual_amount": "35,00"},
     {"description": "Uber", "flow": "expense", "category_id": "cat-food", "category_name": "Alimentação", "account_id": "acc-card", "account_name": "Cartão", "payment_method": "cartao_credito", "payment_label": "Cartão de crédito", "habitual_amount_cents": null, "habitual_amount": null}
   ],
+  "transfer": [
+    {"description": "Transferência: Conta BB → Poupança", "flow": "transfer", "category_id": null, "account_id": "acc-bank", "account_name": "Conta BB", "to_account_id": "acc-sav", "to_account_name": "Poupança", "holding_id": "h-cdb", "payment_method": null, "payment_label": null, "habitual_amount_cents": 50000, "habitual_amount": "500,00"},
+    {"description": "Envio PIX Fulano", "flow": "transfer", "category_id": null, "account_id": "acc-bank", "account_name": "Conta BB", "to_account_id": null, "to_account_name": null, "holding_id": null, "payment_method": null, "payment_label": null, "habitual_amount_cents": null, "habitual_amount": null}
+  ],
   "income": [
     {"description": "Salário", "flow": "income", "category_id": "cat-salary", "category_name": "Salário", "account_id": "acc-bank", "account_name": "Conta BB", "payment_method": "ted", "payment_label": "TED", "habitual_amount_cents": 500000, "habitual_amount": "5000,00"}
   ]
 }</script>
+<script type="application/json" id="merchants-data">[
+  {"name": "Pão de Açúcar", "count": 12, "last_on": "2026-09-30"},
+  {"name": "Amazon", "count": 4, "last_on": "2026-08-02"},
+  {"name": "Posto Antigo", "count": 1, "last_on": "2024-01-15"}
+]</script>
 <pre id="out">running</pre>
 <script>
 window.addEventListener("error", (e) => { document.getElementById("out").textContent = "FAIL harness crashed :: " + e.message + "\nDONE 1"; });
@@ -110,6 +125,36 @@ check("income amount", $("amount").value, "5.000,00");
 $("k-expense").checked = true; $("k-expense").dispatchEvent(new Event("change", { bubbles: true }));
 $("description").value = ""; $("description").focus(); $("description").dispatchEvent(new Event("input", { bubbles: true }));
 check("back to the expense habits", options(), "Almoço Restaurante Central|Uber");
+
+// --- transfers: their own habits, and the fields they fill ---
+reset();
+$("k-transfer").checked = true; $("k-transfer").dispatchEvent(new Event("change", { bubbles: true }));
+$("description").focus();
+check("transfers get their own habits", options(), "↔ Transferência: Conta BB → Poupança|↔ Envio PIX Fulano");
+check("a transfer option shows the route and the amount", document.querySelector("#description-suggestions li .suggest-meta").textContent, "Conta BB → Poupança · R$ 500,00");
+check("and the transfer sign", document.querySelector("#description-suggestions li .suggest-title").textContent.startsWith("↔"), true);
+type("transf");
+check("typing 'transf' finds the historical transfer", options(), "↔ Transferência: Conta BB → Poupança");
+click(0);
+check("the transfer fills the origin", $("from").value, "acc-bank");
+check("and the destination", $("to").value, "acc-sav");
+check("and the note", $("holding").value, "h-cdb");
+check("and the habitual amount", $("amount").value, "500,00");
+
+// --- merchants: the whole catalogue, any account, accent-insensitive ---
+check("the native datalist is dropped from the merchant field", $("merchant").hasAttribute("list"), false);
+$("merchant").focus();
+check("an empty merchant field offers the catalogue, frequent first", Array.from(document.querySelectorAll("#merchant-list li .suggest-title")).map((o) => o.textContent).join("|"), "🏪 Pão de Açúcar|🏪 Amazon|🏪 Posto Antigo");
+$("merchant").value = "pao"; $("merchant").dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "o" }));
+check("'pao' matches 'Pão de Açúcar'", Array.from(document.querySelectorAll("#merchant-list li .suggest-title")).map((o) => o.textContent).join("|"), "🏪 Pão de Açúcar");
+$("merchant").value = "ANTIGO"; $("merchant").dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: "O" }));
+check("an old merchant is still offered", document.querySelectorAll("#merchant-list li").length, 1);
+const merchantKey = (name) => $("merchant").dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+merchantKey("ArrowDown");
+const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+$("merchant").dispatchEvent(enter);
+check("Enter picks the merchant without submitting the form", enter.defaultPrevented && $("merchant").value === "Posto Antigo", true);
+check("a merchant pick fills nothing else", $("category").value, "");
 
 const failed = results.filter((r) => r.startsWith("FAIL")).length;
 document.getElementById("out").textContent = results.join("\n") + "\nDONE " + failed;

@@ -737,3 +737,29 @@ button.icon-btn.mini:is(.row-edit, .card-rename):hover, button.icon-btn.mini:is(
 .radio-stack { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .edit-actions .danger, button.danger { background: var(--neg-fg, #8F2A39); color: #fff; }
 .badge-uncategorized { background: transparent; color: var(--text-secondary); border: 1px dashed var(--line); border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+
+/* Quick entry panel: its own scroll context. On wide screens it stays pinned in the viewport, never
+   taller than it, scrolls on its own (the wheel never chains into the long feed) and keeps the save
+   button in sight. Below 1100 px it is the full-screen sheet (:target), with the same containment. */
+.quick { --quick-top: 16px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; overscroll-behavior: contain; }
+.quick::-webkit-scrollbar { width: 8px; }
+.quick::-webkit-scrollbar-thumb { background: var(--line); border-radius: 8px; }
+@media (min-width: 1100px) {
+  .quick { top: var(--quick-top); max-height: calc(100vh - 2 * var(--quick-top)); max-height: calc(100dvh - 2 * var(--quick-top)); overflow-y: auto; scrollbar-gutter: stable; }
+  .quick .mobile-save { position: sticky; bottom: calc(-1 * 28px); margin-bottom: -28px; padding: 12px 0 28px; background: var(--solid-1); border-top: 1px solid var(--line-soft); z-index: 2; }
+}
+@media (max-width: 1099px) {
+  .quick:target { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+}
+
+/* /entries: multi-select filters (details + checkboxes) and the month dividers of the year view */
+.multi-filter-field { position: relative; }
+.multi-filter > summary { list-style: none; cursor: pointer; min-height: 44px; display: inline-flex; align-items: center; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--solid-1); }
+.multi-filter > summary::-webkit-details-marker { display: none; }
+.multi-filter[open] > summary { border-color: var(--accent, #0F5C45); }
+.multi-panel { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; min-width: 260px; max-height: 360px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; padding: 12px; background: var(--solid-1); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh-2, 0 8px 24px rgba(0, 0, 0, .18)); }
+.multi-actions { display: flex; gap: 12px; }
+.multi-group { border: 0; padding: 0; margin: 4px 0 0; display: flex; flex-direction: column; gap: 4px; }
+.multi-group legend { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-secondary); padding: 0; }
+.month-divider { position: sticky; top: 0; z-index: 2; padding: 10px 24px; font-weight: 600; background: var(--fill-1, rgba(15, 92, 69, .08)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.period-pill[aria-current="true"] { border-color: var(--accent, #0F5C45); font-weight: 600; }

@@ -876,5 +876,5 @@ def register(app: FastAPI, ctx: WebContext) -> None:
     def merchant_suggestions(request: Request, account: str = ""):
         """The ``<option>`` list behind the merchant fields' ``<datalist>`` (every name typed so
         far, once, sorted ignoring accents); ``?account=`` narrows it to one account."""
-        names = ListMerchants(c.uow).execute(account or None)
+        names = ListMerchants(c.uow).execute()  # merchants belong to the user, not to an account
         return fragment(request, "_merchant_options.html", {"merchants": names})

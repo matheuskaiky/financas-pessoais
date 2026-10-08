@@ -741,3 +741,57 @@ def test_refunded_and_transfer_entries_are_never_pending(
     )
     assert CountPendingReview(uow).execute() == 0
     assert GetReviewDeck(uow).execute().card is None
+
+
+# --- autocomplete: the whole catalogue, any account, never a recent slice ---
+
+
+def test_the_merchant_catalogue_is_global_and_keeps_old_merchants(
+    uow: MemoryUnitOfWork, checking: Account, savings: Account
+) -> None:
+    from financas.application.queries.merchants import ListMerchantSuggestions
+
+    spend(uow, checking, 1_000, "Posto Antigo", day=1)
+    spend(uow, checking, 1_000, "Pão de Açúcar", day=10)
+    spend(uow, checking, 2_000, "Pão de Açúcar", day=11)
+    clock = FixedClock(D(2028, 7, 20))  # two years later: Posto Antigo was never forgotten
+    names = [m.name for m in ListMerchantSuggestions(uow, clock).execute(limit=None)]
+    assert names == ["Pão de Açúcar", "Posto Antigo"]  # frequent first, the old one still there
+
+
+def test_merchant_search_ignores_case_and_accents_and_matches_anywhere(
+    uow: MemoryUnitOfWork, checking: Account
+) -> None:
+    from financas.application.queries.merchants import ListMerchantSuggestions
+
+    for name in ("Pão de Açúcar", "Padaria Pão Quente", "Amazon"):
+        spend(uow, checking, 1_000, name)
+    clock = FixedClock(D(2026, 7, 20))
+    for typed in ("pao", "PAO", "pão"):
+        found = {m.name for m in ListMerchantSuggestions(uow, clock).execute(typed)}
+        assert found == {"Pão de Açúcar", "Padaria Pão Quente"}, typed
+    assert [m.name for m in ListMerchantSuggestions(uow, clock).execute("açu")] == ["Pão de Açúcar"]
+    assert ListMerchantSuggestions(uow, clock).execute("zzz") == []
+
+
+def test_spellings_of_one_merchant_are_one_suggestion_with_the_summed_count(
+    uow: MemoryUnitOfWork, checking: Account
+) -> None:
+    from financas.application.queries.merchants import ListMerchantSuggestions
+
+    spend(uow, checking, 1_000, "Amazon", day=1)
+    spend(uow, checking, 1_000, "amazon", day=2)
+    spend(uow, checking, 1_000, "AMAZON", day=3)
+    (only,) = ListMerchantSuggestions(uow, FixedClock(D(2026, 7, 20))).execute()
+    assert only.count == 3 and only.name in {"Amazon", "amazon", "AMAZON"}
+
+
+def test_the_default_limit_trims_but_none_returns_everything(
+    uow: MemoryUnitOfWork, checking: Account
+) -> None:
+    from financas.application.queries.merchants import ListMerchantSuggestions
+
+    for n in range(12):
+        spend(uow, checking, 1_000, f"Loja {n:02d}", day=1 + n)
+    query = ListMerchantSuggestions(uow, FixedClock(D(2026, 7, 20)))
+    assert len(query.execute()) == 8 and len(query.execute(limit=None)) == 12

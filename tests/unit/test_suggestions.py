@@ -185,3 +185,86 @@ def test_search_is_accent_and_case_insensitive_and_the_limit_and_flow_are_safe(
     assert [s.description for s in suggest(uow, q="farmacia")] == ["Farmácia"]
     assert len(suggest(uow, limit=2)) == 2 and len(suggest(uow, limit=0)) == 1
     assert suggest(uow, "nonsense") == []
+
+
+# --- transfers ---
+
+
+def transfer(
+    uow: MemoryUnitOfWork,
+    a: Account,
+    b: Account | None,
+    description: str,
+    cents: int = 50_000,
+    days_ago: int = 1,
+    **kw: object,
+):
+    return RegisterTransfer(uow).execute(
+        RegisterTransferCommand(
+            a.id,
+            b.id if b else None,
+            TODAY - dt.timedelta(days=days_ago),
+            cents,
+            description,
+            **kw,  # type: ignore[arg-type]
+        )
+    )
+
+
+def test_transfer_descriptions_are_suggested_once_per_transfer_with_both_accounts(
+    uow: MemoryUnitOfWork, checking: Account, savings: Account
+) -> None:
+    for days in (3, 33, 63):
+        transfer(uow, checking, savings, "Transferência para Poupança", days_ago=days)
+    transfer(uow, checking, None, "Envio PIX Fulano", 12_000)
+    top, other = suggest(uow, "transfer")
+    assert (top.description, top.flow, top.count) == ("Transferência para Poupança", "transfer", 3)
+    assert (top.account_id, top.to_account_id) == (checking.id, savings.id)  # each transfer once
+    assert top.habitual_amount_cents == 50_000 and top.category_id is None
+    assert (other.description, other.to_account_id) == ("Envio PIX Fulano", None)  # untracked side
+
+
+def test_searching_transf_returns_historical_transfers_ignoring_accents_and_case(
+    uow: MemoryUnitOfWork, checking: Account, savings: Account
+) -> None:
+    transfer(uow, checking, savings, "Transferência para Poupança")
+    transfer(uow, checking, None, "Envio PIX Fulano")
+    add(uow, checking, "Transfer taxa", 100)  # an expense with the word: another flow
+    assert [s.description for s in suggest(uow, "transfer", "TRANSF")] == [
+        "Transferência para Poupança"
+    ]
+    assert [s.description for s in suggest(uow, "transfer", "pix")] == ["Envio PIX Fulano"]
+    assert [s.description for s in suggest(uow, "expense", "transf")] == ["Transfer taxa"]
+
+
+def test_a_transfer_remembers_its_note_and_stays_a_habit_for_two_years(
+    uow: MemoryUnitOfWork, checking: Account, savings: Account
+) -> None:
+    transfer(uow, checking, savings, "Reserva", days_ago=500)  # far outside the 180-day window
+    (old,) = suggest(uow, "transfer")
+    assert old.description == "Reserva"
+    transfer(uow, checking, savings, "Muito antigo", days_ago=800)
+    assert [s.description for s in suggest(uow, "transfer")] == ["Reserva"]
+
+
+def test_statement_payments_are_not_transfer_habits(
+    uow: MemoryUnitOfWork, checking: Account, card: Account
+) -> None:
+    from financas.application.use_cases.cards import (
+        CardPurchaseCommand,
+        PayStatement,
+        PayStatementCommand,
+        RegisterCardPurchase,
+    )
+
+    bought = RegisterCardPurchase(uow).execute(
+        CardPurchaseCommand(card.id, "Geladeira", TODAY - dt.timedelta(days=60), total_cents=9_000)
+    )
+    statement_id = bought.transactions[0].statement_id
+    assert statement_id
+    PayStatement(uow, CLOCK).execute(
+        PayStatementCommand(
+            statement_id, checking.id, TODAY - dt.timedelta(days=2), 9_000, "Pagamento"
+        )
+    )
+    assert suggest(uow, "transfer") == []

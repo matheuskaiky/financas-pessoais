@@ -241,6 +241,64 @@ class CreateCategory:
         return category
 
 
+class RenameInstitution:
+    """Change an institution's display name; its slug (the stable key, rule 7) never changes.
+
+    The name is trimmed and cannot be empty (``INSTITUTION_NAME_REQUIRED``) or repeat another
+    institution's, ignoring case and accents (``DUPLICATE_INSTITUTION_NAME``). Accounts and holdings
+    point at the institution by id, so every screen shows the new name at once.
+    """
+
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
+
+    def execute(self, institution_id: str, new_name: str) -> Institution:
+        name = clean_text(new_name)
+        if not name:
+            raise DomainError("INSTITUTION_NAME_REQUIRED")
+        key = normalize_search(name)
+        with self._uow as uow:
+            institution = found(uow.institutions.get(institution_id), "institution")
+            if any(
+                i.id != institution.id and normalize_search(i.name) == key
+                for i in uow.institutions.list_all()
+            ):
+                raise DomainError("DUPLICATE_INSTITUTION_NAME")
+            updated = replace(institution, name=name)
+            uow.institutions.update(updated)
+            uow.commit()
+        return updated
+
+
+class RenameAccount:
+    """Change an account's name, whatever its kind (checking, investment or card).
+
+    Trimmed, never empty (``ACCOUNT_NAME_REQUIRED``) and unique among accounts ignoring case and
+    accents (``DUPLICATE_ACCOUNT_NAME``). Nothing else about the account moves: entries, balances,
+    valuations and holdings reference it by id.
+    """
+
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
+
+    def execute(self, account_id: str, new_name: str) -> Account:
+        name = clean_text(new_name)
+        if not name:
+            raise DomainError("ACCOUNT_NAME_REQUIRED")
+        key = normalize_search(name)
+        with self._uow as uow:
+            account = found(uow.accounts.get(account_id), "account")
+            if any(
+                a.id != account.id and normalize_search(a.nickname) == key
+                for a in uow.accounts.list_all()
+            ):
+                raise DomainError("DUPLICATE_ACCOUNT_NAME")
+            updated = replace(account, nickname=name)
+            uow.accounts.update(updated)
+            uow.commit()
+        return updated
+
+
 class SetCategoryGroup:
     """Move a category to another group (essential, non essential, charges, review, income...).
 

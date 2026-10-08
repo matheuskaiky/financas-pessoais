@@ -380,6 +380,18 @@ class SqlTransactions:
         )
         return int(self._s.execute(query).scalar_one())
 
+    def merchant_usage(self, account_id: str | None = None) -> list[tuple[str, int, dt.date]]:
+        query = (
+            sa.select(
+                TransactionRow.merchant, sa.func.count(), sa.func.max(TransactionRow.posted_on)
+            )
+            .where(TransactionRow.merchant.is_not(None), TransactionRow.merchant != "")
+            .group_by(TransactionRow.merchant)
+        )
+        if account_id is not None:
+            query = query.where(TransactionRow.account_id == account_id)
+        return [(name, count, last) for name, count, last in self._s.execute(query) if name]
+
     def merchant_counts(self, account_id: str | None = None) -> list[tuple[str, int]]:
         query = (
             sa.select(TransactionRow.merchant, sa.func.count())

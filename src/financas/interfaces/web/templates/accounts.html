@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import avatar, appearance_form, color_fields %}
+{% from "_macros.html" import avatar, appearance_form, color_fields, rename_form %}
 {% from "_ui.html" import state_empty %}
 {% block title %}Contas{% endblock %}
 {% block content %}
@@ -15,6 +15,7 @@
     {% for i in institutions.values() %}
     <li>
       <span class="with-avatar">{{ avatar(institution_looks[i.id], 40) }}<strong>{{ i.name }}</strong></span>
+      <details><summary>Renomear</summary>{{ rename_form('/institutions/' ~ i.id ~ '/rename', i.name, 'Nome da instituição') }}</details>
       <details><summary>Aparência</summary>{{ appearance_form('institution', i.id, i.color, i.image_id) }}</details>
     </li>
     {% endfor %}
@@ -64,7 +65,7 @@
           </form>
         </td>
       </tr>
-      <tr class="sub-row"><td colspan="5"><details><summary>Aparência de {{ a.nickname }}</summary>{{ appearance_form('account', a.id, a.color, a.image_id) }}</details></td></tr>
+      <tr class="sub-row"><td colspan="5"><details><summary>Renomear {{ a.nickname }}</summary>{{ rename_form('/accounts/' ~ a.id ~ '/rename', a.nickname, 'Nome da conta') }}</details><details><summary>Aparência de {{ a.nickname }}</summary>{{ appearance_form('account', a.id, a.color, a.image_id) }}</details></td></tr>
     {% endfor %}
     </tbody>
   </table>

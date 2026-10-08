@@ -7,9 +7,11 @@
 {# The merchant suggestions every merchant field points at (list="merchants-list"): zero JS, just a
    native <datalist>. ``merchants`` comes from the page's context; /merchants/suggestions serves the
    same <option>s for anything that wants to refresh them. #}
-{% macro merchant_datalist(merchants) %}<datalist id="merchants-list">{% for m in merchants or [] %}<option value="{{ m }}"></option>{% endfor %}</datalist>{% endmacro %}
+{# The merchant catalogue twice: a native datalist (no-script fallback) and the JSON the script's own
+   dropdown reads (accent-insensitive, every merchant, recent and frequent first). #}
+{% macro merchant_datalist(merchants) %}<datalist id="merchants-list">{% for m in merchants or [] %}<option value="{{ m }}"></option>{% endfor %}</datalist><script type="application/json" id="merchants-data">{{ merchant_catalog()|tojson }}</script>{% endmacro %}
 
-{% macro merchant_input(value="", wide=false) %}<label class="field{{ ' wide' if wide }}"><span>Estabelecimento</span><input type="text" name="merchant" list="merchants-list" value="{{ value }}" maxlength="120" placeholder="Ex: Supermercado Pão de Açúcar, Amazon, Posto Ipiranga" autocomplete="off"></label>{% endmacro %}
+{% macro merchant_input(value="", wide=false) %}<label class="field suggest-host{{ ' wide' if wide }}"><span>Estabelecimento</span><input type="text" name="merchant" list="merchants-list" data-suggest-merchant role="combobox" aria-autocomplete="list" aria-expanded="false" value="{{ value }}" maxlength="120" placeholder="Ex: Supermercado Pão de Açúcar, Amazon, Posto Ipiranga" autocomplete="off"><ul class="suggest-list" role="listbox" aria-label="Estabelecimentos conhecidos" hidden></ul></label>{% endmacro %}
 
 {# Itemized expense: the toggle that shows "N categorias", and the hidden breakdown it opens. #}
 {% macro split_toggle(t, items) %}
@@ -83,6 +85,15 @@
   </div>
   <small class="cp-feedback" data-cp-feedback role="status" aria-live="polite"></small>
 </div>
+{% endmacro %}
+
+{# Rename form (institution or account): HTMX posts it and redirects back to ``next`` with the flash. #}
+{% macro rename_form(action, value, label, next="/accounts") %}
+<form method="post" action="{{ action }}" hx-post="{{ action }}" hx-swap="none" class="row-form rename-form" data-rename-form>
+  <input type="hidden" name="next" value="{{ next }}">
+  <label class="field"><span>{{ label }}</span><input type="text" name="name" value="{{ value }}" required maxlength="120" autocomplete="off"></label>
+  <button type="submit" class="secondary">Salvar nome</button>
+</form>
 {% endmacro %}
 
 {% macro appearance_form(target, entity_id, color, has_image, allow_image=True) %}

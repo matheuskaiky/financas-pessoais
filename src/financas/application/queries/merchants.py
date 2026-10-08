@@ -14,13 +14,14 @@ Definitions (each one has a test):
   in most often; ties go to the larger amount.
 """
 
+import datetime as dt
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from financas.application.queries.summary import Period
 from financas.domain.models import Category, Transaction, TransactionKind, TransactionSplit
-from financas.domain.ports import UnitOfWork
+from financas.domain.ports import Clock, UnitOfWork
 from financas.domain.services.splits import allocations, split_ids
 from financas.domain.services.text import normalize_search
 
@@ -157,3 +158,65 @@ class ListMerchants:
             if cleaned:
                 spellings[normalize_search(cleaned)][cleaned] += count
         return [_display_name(spellings[key]) for key in sorted(spellings)]
+
+
+# --- autocomplete of the merchant field: the user's whole catalogue, never a recent slice ---
+
+MERCHANT_HALF_LIFE_DAYS = 180
+MERCHANT_FLOOR = 0.1  # an old merchant ranks lower but never drops out of the list
+MERCHANT_SUGGESTION_LIMIT = 8
+
+
+@dataclass(frozen=True)
+class MerchantSuggestion:
+    name: str  # the most used spelling
+    count: int
+    last_on: dt.date
+    score: float
+
+
+class ListMerchantSuggestions:
+    """Every merchant the user ever typed, on any account, ranked by use and recency.
+
+    Spellings that differ only in case or accents are one merchant (the most used spelling is
+    shown). ``score = count * (floor + (1 - floor) * 0.5 ** (age / half_life))``: frequent and
+    recent first, but a merchant last seen two years ago is still offered. ``q`` matches anywhere in
+    the name, ignoring case and accents. ``limit=None`` returns the whole catalogue (the page
+    embeds it so typing needs no request).
+    """
+
+    def __init__(self, uow: UnitOfWork, clock: Clock) -> None:
+        self._uow = uow
+        self._clock = clock
+
+    def execute(
+        self, q: str = "", limit: int | None = MERCHANT_SUGGESTION_LIMIT
+    ) -> list[MerchantSuggestion]:
+        today = self._clock.today()
+        wanted = normalize_search(q)
+        with self._uow as uow:
+            usage = uow.transactions.merchant_usage(None)
+        spellings: dict[str, Counter[str]] = defaultdict(Counter)
+        totals: dict[str, int] = defaultdict(int)
+        latest: dict[str, dt.date] = {}
+        for name, count, last in usage:
+            cleaned = " ".join(name.split())
+            if not cleaned:
+                continue
+            key = normalize_search(cleaned)
+            spellings[key][cleaned] += count
+            totals[key] += count
+            latest[key] = max(latest.get(key, last), last)
+        rows: list[MerchantSuggestion] = []
+        for key, names in spellings.items():
+            if wanted and wanted not in key:
+                continue
+            age = max((today - latest[key]).days, 0)
+            decay = MERCHANT_FLOOR + (1 - MERCHANT_FLOOR) * 0.5 ** (age / MERCHANT_HALF_LIFE_DAYS)
+            rows.append(
+                MerchantSuggestion(
+                    _display_name(names), totals[key], latest[key], round(totals[key] * decay, 6)
+                )
+            )
+        rows.sort(key=lambda r: (-r.score, -r.last_on.toordinal(), normalize_search(r.name)))
+        return rows if limit is None else rows[: max(1, limit)]

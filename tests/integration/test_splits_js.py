@@ -86,6 +86,17 @@ def test_smart_suggestions_fill_the_form_from_the_pages_habits() -> None:
         "the list switches to income habits",
         "income arrives by ted",
         "income amount",
+        "transfers get their own habits",
+        "typing 'transf' finds the historical transfer",
+        "the transfer fills the origin",
+        "and the destination",
+        "and the note",
+        "the native datalist is dropped from the merchant field",
+        "an empty merchant field offers the catalogue, frequent first",
+        "'pao' matches 'Pão de Açúcar'",
+        "an old merchant is still offered",
+        "Enter picks the merchant without submitting the form",
+        "a merchant pick fills nothing else",
     ):
         assert f"PASS {name}" in report, name
 
@@ -128,3 +139,34 @@ def test_color_picker_degrades_without_the_eyedropper_api() -> None:
     assert "DONE 0" in report and "PASS without EyeDropper the button stays hidden" in report, (
         report
     )
+
+
+@pytest.mark.skipif(browser_command() is None, reason="no headless Chromium/Edge installed")
+def test_quick_panel_is_pinned_and_scrolls_on_its_own() -> None:
+    report = run_harness("tests/js/quick_panel_scroll_harness.html", "--window-size=1280,800")
+    failures = [line for line in report.splitlines() if line.startswith("FAIL")]
+    assert not failures and "DONE 0" in report, report
+    for name in (
+        "the panel is sticky",
+        "scroll does not chain into the feed",
+        "the panel stays pinned near the top of the viewport",
+        "the save button is still in view while the page is far down",
+        "the last field is reachable inside the panel",
+    ):
+        assert f"PASS {name}" in report, name
+
+
+@pytest.mark.skipif(browser_command() is None, reason="no headless Chromium/Edge installed")
+def test_multi_select_filters_apply_when_the_dropdown_closes() -> None:
+    report = run_harness("tests/js/multi_filter_harness.html")
+    failures = [line for line in report.splitlines() if line.startswith("FAIL")]
+    assert not failures and "DONE 0" in report, report
+    for name in (
+        "select all ticks every account",
+        "clear unticks them",
+        "ticking alone does not submit",
+        "clicking away closes the dropdown",
+        "and applies the changed selection once",
+        "Escape closes and applies too",
+    ):
+        assert f"PASS {name}" in report, name

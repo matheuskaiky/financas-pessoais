@@ -88,7 +88,11 @@ def test_entries_page_uses_the_v3_layout(client: TestClient, container: Containe
         },
     )
     page = client.get("/entries?month=2026-07").text
-    assert 'class="filter-bar"' in page and page.count("data-autosubmit") == 3
+    assert (
+        'class="filter-bar"' in page
+        and page.count("data-autosubmit") == 1
+        and page.count("data-multi-filter") == 2
+    )
     assert re.search(r'data-odometer="100000"', page) and re.search(r'data-odometer="-4000"', page)
     assert "day-group__header" in page and 'id="lista"' in page
     # the quick form: a full-screen target on narrow screens, with a way back and a pair of fields

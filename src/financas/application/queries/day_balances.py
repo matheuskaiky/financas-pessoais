@@ -8,7 +8,7 @@ that account's balance. An account with no informed balance has none ("saldo ind
 """
 
 import datetime as dt
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
 from financas.domain.models import AccountKind
@@ -27,14 +27,17 @@ class GetDayBalances:
         self._uow = uow
 
     def execute(
-        self, days: Iterable[dt.date], account_id: str | None = None
+        self, days: Iterable[dt.date], account_ids: Collection[str] | str | None = None
     ) -> dict[dt.date, DayBalance]:
-        """``{day: balance at the end of it}``; empty when the list is not a checking account's."""
+        """``{day: balance at the end of it}``; empty when the list is not a checking account's.
+
+        ``account_ids`` narrows it to those accounts (one id, or several: their balances add up)."""
+        wanted = {account_ids} if isinstance(account_ids, str) else set(account_ids or ())
         with self._uow as uow:
             accounts = [
                 a
                 for a in uow.accounts.list_all()
-                if a.kind is AccountKind.CHECKING and (account_id is None or a.id == account_id)
+                if a.kind is AccountKind.CHECKING and (not wanted or a.id in wanted)
             ]
             ledgers = [
                 (

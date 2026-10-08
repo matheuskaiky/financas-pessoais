@@ -257,7 +257,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "INVALID_CHOICE": "Opção inválida. Escolha um dos valores da lista.",
     "INVALID_NUMBER": "Número inválido.",
     "INVALID_INSTALLMENT_COUNT": "Número de parcelas inválido: use um número de 1 a 120.",
-    "ACCOUNT_REQUIRED": "Escolha a conta.",
+    "ACCOUNT_REQUIRED": "Selecione uma conta para registrar o lançamento.",
     "INVALID_REDEMPTION_DATE": (
         "A data do resgate não pode ser antes da aplicação nem da última avaliação."
     ),
@@ -268,6 +268,9 @@ ERROR_MESSAGES: dict[str, str] = {
         "Esta parcela faz parte de uma compra parcelada: apague a compra inteira."
     ),
     "DUPLICATE_NAME": "Já existe uma categoria com esse nome.",
+    "INSTITUTION_NAME_REQUIRED": "Informe o nome da instituição.",
+    "ACCOUNT_NAME_REQUIRED": "Informe o nome da conta.",
+    "DUPLICATE_INSTITUTION_NAME": "Já existe uma instituição com esse nome.",
     "DUPLICATE_ACCOUNT_NAME": "Já existe uma conta ou um cartão com esse nome.",
     "NOTHING_TO_SAVE": "Informe o estabelecimento ou escolha outra categoria; ou use Pular.",
     "REVIEW_ONLY_FOR_EXPENSES": "A revisão rápida só vale para despesas.",
@@ -420,6 +423,7 @@ FLASH_MESSAGES: dict[str, str] = {
     "snapshot_deleted": "Registro de saldo removido.",
     "category_neutral": "Categoria atualizada.",
     "category_deleted": "Categoria excluída com sucesso.",
+    "name_updated": "Nome atualizado com sucesso.",
     "category_group_updated": "Grupo da categoria atualizado.",
     "valuation_yield": "Avaliação registrada.",
     "flow": "Movimentação registrada.",

@@ -1,10 +1,11 @@
 """Payment method over HTTP: the form field, the badge, the edit form and the filter chips."""
 
 import datetime as dt
+import json
 import re
 
 from fastapi.testclient import TestClient
-from test_web import HX, add_expense, buy_on_card, make_card
+from test_web import HX, add_expense, buy_on_card, make_card, setup_accounts
 
 from financas.container import Container
 from financas.domain.models import Transaction
@@ -430,6 +431,9 @@ def test_the_suggestions_endpoint_returns_the_scored_habits_with_the_amount(
         "category_name": "Alimentação",
         "account_id": checking,
         "account_name": "Conta Corrente",
+        "to_account_id": None,
+        "to_account_name": None,
+        "holding_id": None,
         "payment_method": "debito",
         "payment_label": "Débito",
         "habitual_amount_cents": 3_500,
@@ -459,7 +463,7 @@ def test_the_page_seeds_the_description_list_from_the_same_data(
     import json
 
     data = json.loads(block.group(1))
-    assert set(data) == {"expense", "income"}
+    assert set(data) == {"expense", "income", "transfer"}
     assert data["expense"][0]["description"] == "Almoço Restaurante Central"
     assert {s["payment_method"] for s in data["income"]} <= {"pix", "ted", "outro", None}
     assert "/static/suggestions.js" in page
@@ -536,3 +540,65 @@ def test_the_focus_widens_the_page_to_reach_an_old_row(
     row_id = location.split("#entry-")[1]
     assert f'id="entry-{row_id}"' in client.get(location.split("#")[0]).text
     assert f'id="entry-{row_id}"' not in client.get("/entries?month=2026-04").text
+
+
+# --- transfers and the merchant catalogue ---
+
+
+def test_the_endpoint_serves_transfer_habits_and_the_whole_merchant_catalogue(
+    client: TestClient, container: Container
+) -> None:
+    checking, savings = setup_accounts(client, container)
+    for _ in range(2):
+        client.post(
+            "/entries",
+            data={
+                "kind": "transfer",
+                "date": TODAY.isoformat(),
+                "amount": "500,00",
+                "from_account": checking,
+                "to_account": savings,
+                "description": "Transferência para Poupança",
+            },
+        )
+    add_expense(
+        client, checking, description="Café", merchant="Pão de Açúcar", date=TODAY.isoformat()
+    )
+    add_expense(client, checking, description="Posto", merchant="Posto Antigo")
+    transfers = client.get("/entries/suggestions?flow=transfer&q=TRANSF").json()
+    assert [t["description"] for t in transfers] == ["Transferência para Poupança"]
+    assert (transfers[0]["account_id"], transfers[0]["to_account_id"]) == (checking, savings)
+    assert transfers[0]["to_account_name"] == "Caixinha" and transfers[0]["flow"] == "transfer"
+    merchants = client.get("/entries/suggestions?flow=merchant&q=pao").json()
+    assert [m["name"] for m in merchants] == ["Pão de Açúcar"]  # accent- and case-insensitive
+    everything = client.get("/entries/suggestions?flow=merchant").json()
+    assert {m["name"] for m in everything} == {"Pão de Açúcar", "Posto Antigo"}
+
+
+def test_pages_embed_the_transfer_habits_and_the_merchant_catalogue_for_the_dropdown(
+    client: TestClient, container: Container
+) -> None:
+    checking, savings = setup_accounts(client, container)
+    client.post(
+        "/entries",
+        data={
+            "kind": "transfer",
+            "date": TODAY.isoformat(),
+            "amount": "100,00",
+            "from_account": checking,
+            "to_account": savings,
+            "description": "Reserva mensal",
+        },
+    )
+    add_expense(client, checking, description="Café", merchant="Amazon")
+    page = client.get("/entries").text
+    habits = json.loads(re.search(r'id="suggestions-data">(.*?)</script>', page, re.S).group(1))  # type: ignore[union-attr]
+    assert [s["description"] for s in habits["transfer"]] == ["Reserva mensal"]
+    catalogue = json.loads(re.search(r'id="merchants-data">(.*?)</script>', page, re.S).group(1))  # type: ignore[union-attr]
+    assert [m["name"] for m in catalogue] == ["Amazon"]
+    assert "data-suggest-merchant" in page and 'class="suggest-list"' in page
+    assert "/static/suggestions.js" in client.get("/cards/purchase").text  # every entry form
+    with container.uow as work:
+        leg = next(t for t in work.transactions.list_by_account(checking) if t.transfer_id)
+    edit = client.get(f"/entries/{leg.id}/edit", headers=HX).text
+    assert 'data-flow="transfer"' in edit and 'data-suggest-cascade="no"' in edit

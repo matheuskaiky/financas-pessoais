@@ -1002,7 +1002,10 @@ def test_framework_errors_are_pt_br_pages(client: TestClient, container: Contain
             "description": "x",
         },
     )
-    assert no_account.status_code == 400 and "Escolha a conta" in no_account.text
+    assert (
+        no_account.status_code == 400
+        and "Selecione uma conta para registrar o lançamento" in no_account.text
+    )
 
 
 def test_a_bad_image_does_not_leave_a_half_created_record(
@@ -2787,7 +2790,7 @@ def test_merchant_is_saved_shown_on_the_row_and_editable(
     assert "Cabo USB" in found and "Remédio" not in found
 
 
-def test_merchant_suggestions_route_lists_each_name_once_sorted_and_per_account(
+def test_merchant_suggestions_route_lists_each_name_once_sorted_for_every_account(
     client: TestClient, container: Container
 ) -> None:
     checking, _ = setup_accounts(client, container)
@@ -2797,7 +2800,14 @@ def test_merchant_suggestions_route_lists_each_name_once_sorted_and_per_account(
     assert response.status_code == 200 and "<html" not in response.text
     options = re.findall(r'<option value="([^"]+)"></option>', response.text)
     assert options == ["Ação Digital", "Amazon", "Uber", "Zé do Pão"]
-    assert client.get("/merchants/suggestions?account=nope").text.strip() == ""
+    # merchants belong to the user, not to an account: no account narrows the catalogue
+    assert (
+        re.findall(
+            r'<option value="([^"]+)"></option>',
+            client.get("/merchants/suggestions?account=nope").text,
+        )
+        == options
+    )
     assert "Uber" in client.get(f"/merchants/suggestions?account={checking}").text
 
 
@@ -2896,8 +2906,8 @@ def test_month_arrows_keep_every_active_filter(client: TestClient, container: Co
     # following an arrow shows the other month with the same filters still applied
     other = client.get(links["Mês anterior"]).text
     assert "Junho" in other and 'value="café"' in other
-    assert f'<option value="{checking}" selected' in other
-    assert f'<option value="{food.id}" selected' in other
+    assert f'name="account" value="{checking}" checked' in other  # the multi-select keeps them
+    assert f'name="category" value="{food.id}" checked' in other
     assert '<option value="expense" selected' in other
     assert 'name="month" value="2026-06"' in other
     # and the arrows of that page keep going with them
@@ -3994,3 +4004,267 @@ def test_an_overdrawn_account_and_a_missing_balance_are_not_hidden(
     response = client.get("/entries")
     assert 'data-day-balance="neg"' in response.text  # 100 - 300: overdrawn, in the danger tone
     assert "day-net--neg" in response.text and "Gastos do dia: R$ 300,00" in visible(response)
+
+
+def test_the_quick_form_loads_with_no_account_chosen_and_asks_for_one(
+    client: TestClient, container: Container
+) -> None:
+    checking, _ = setup_accounts(client, container)
+    add_expense(client, checking, description="Almoço")  # a "last used" account now exists
+    page = client.get("/entries").text
+    select = page.split('name="account_id"')[1].split("</select>")[0]
+    assert '<option value="" disabled selected hidden>Selecione a conta…</option>' in select
+    assert "required" in page.split('name="account_id"')[0][-80:] + select[:120]
+    assert not re.search(
+        r'<option value="[0-9a-f]{32}"[^>]*\bselected\b', select
+    )  # none pre-picked
+
+
+def test_submitting_without_an_account_is_refused_and_keeps_what_was_typed(
+    client: TestClient, container: Container
+) -> None:
+    checking, _ = setup_accounts(client, container)
+    refused = client.post(
+        "/entries",
+        data={
+            "kind": "expense",
+            "date": dt.date.today().isoformat(),
+            "amount": "12,34",
+            "description": "Padaria",
+            "account_id": "",
+        },
+    )
+    assert refused.status_code == 400
+    assert "Selecione uma conta para registrar o lançamento." in refused.text
+    assert 'class="is-invalid"' in refused.text and 'aria-invalid="true"' in refused.text
+    assert 'value="Padaria"' in refused.text and "12,34" in refused.text  # nothing was lost
+    with container.uow as work:
+        assert work.transactions.list_by_account(checking) == []
+    ok = client.post(
+        "/entries",
+        data={
+            "kind": "expense",
+            "date": dt.date.today().isoformat(),
+            "amount": "12,34",
+            "description": "Padaria",
+            "account_id": checking,
+        },
+    )
+    assert ok.status_code == 303
+
+
+def test_renaming_an_institution_over_http_shows_everywhere(
+    client: TestClient, container: Container
+) -> None:
+    setup_accounts(client, container)
+    with container.uow as work:
+        inst = work.institutions.list_all()[0]
+    page = client.get("/accounts").text
+    assert f'action="/institutions/{inst.id}/rename"' in page and "Nome da instituição" in page
+    done = client.post(f"/institutions/{inst.id}/rename", data={"name": "  Inter Empresas "})
+    assert done.status_code == 303 and "ok=name_updated" in done.headers["location"]
+    with container.uow as work:
+        stored = work.institutions.get(inst.id)
+    assert stored and stored.name == "Inter Empresas" and stored.slug == inst.slug
+    accounts = client.get("/accounts?ok=name_updated")
+    assert "Inter Empresas" in accounts.text and "Nome atualizado com sucesso." in accounts.text
+    assert "Banco do Brasil" not in accounts.text.split("Nova instituição")[0]
+    empty = client.post(f"/institutions/{inst.id}/rename", data={"name": "   "})
+    assert empty.status_code == 400 and "Informe o nome da instituição" in empty.text
+
+
+def test_renaming_an_account_updates_entries_accounts_and_investments(
+    client: TestClient, container: Container
+) -> None:
+    checking, savings = setup_accounts(client, container)
+    add_expense(client, checking, description="Mercado")
+    client.post(
+        "/entries",
+        data={
+            "kind": "transfer",
+            "date": dt.date.today().isoformat(),
+            "amount": "100,00",
+            "from_account": checking,
+            "to_account": savings,
+        },
+    )
+    done = client.post(f"/accounts/{checking}/rename", data={"name": "Conta Principal"})
+    assert done.status_code == 303
+    entries = visible(client.get("/entries"))
+    assert "Conta Principal" in entries and "↔ Aporte: Caixinha" in entries  # live, by id
+    page = client.get("/entries").text
+    labels = re.findall(r'<span class="c-acct">([^<]*)</span>', page)
+    assert sorted(labels) == [
+        "Caixinha",
+        "Conta Principal",
+        "Conta Principal",
+    ]  # the expense and one leg
+    # the generated description of the transfer is history (data), so it keeps the old name
+    assert "Transferência: Conta Corrente → Caixinha" in entries
+    assert "Conta Principal" in client.get("/accounts").text
+    invest = client.post(
+        f"/accounts/{savings}/rename", data={"name": "Inter Invest", "next": "/investments"}
+    )
+    assert invest.status_code == 303 and invest.headers["location"].startswith("/investments")
+    page = client.get("/investments").text
+    assert "Inter Invest" in page and "Caixinha" not in page
+    assert 'action="/accounts/' + savings + '/rename"' in page  # the form lives in the settings
+
+
+def test_the_rename_forms_work_through_htmx_and_report_errors_as_notices(
+    client: TestClient, container: Container
+) -> None:
+    _, savings = setup_accounts(client, container)
+    ok = client.post(
+        f"/accounts/{savings}/rename", data={"name": "Reserva", "next": "/investments"}, headers=HX
+    )
+    assert ok.status_code == 200 and ok.headers["hx-redirect"] == "/investments?ok=name_updated"
+    dup = client.post(f"/accounts/{savings}/rename", data={"name": "conta corrente"}, headers=HX)
+    assert dup.headers["hx-reswap"] == "none" and "Já existe uma conta" in dup.headers[
+        "hx-trigger"
+    ].encode().decode("unicode_escape")
+    with container.uow as work:
+        stored = work.accounts.get(savings)
+    assert stored and stored.nickname == "Reserva"
+
+
+def entry_on(
+    client: TestClient, account: str, day: dt.date, description: str, amount: str = "10,00", **extra
+):
+    data = {
+        "kind": "expense",
+        "date": day.isoformat(),
+        "amount": amount,
+        "description": description,
+        "account_id": account,
+        **extra,
+    }
+    assert client.post("/entries", data=data).status_code == 303
+
+
+def three_accounts(client: TestClient, container: Container) -> tuple[str, str, str]:
+    checking, savings = setup_accounts(client, container)
+    with container.uow as work:
+        inst = work.institutions.list_all()[0]
+    client.post("/accounts", data={"nickname": "Segunda", "institution_id": inst.id})
+    with container.uow as work:
+        third = next(a.id for a in work.accounts.list_all() if a.nickname == "Segunda")
+    return checking, savings, third
+
+
+def listed_descriptions(page: str) -> list[str]:
+    body = page.split('id="lista"')[1].split("</section>")[0]
+    return re.findall(r'<span class="c-title">([^<]*?)(?: <span|</span>)', body)
+
+
+def test_two_accounts_can_be_filtered_at_once_by_repeated_parameters(
+    client: TestClient, container: Container
+) -> None:
+    first, _, second = three_accounts(client, container)
+    with container.uow as work:
+        inst = work.institutions.list_all()[0]
+    client.post("/accounts", data={"nickname": "Terceira", "institution_id": inst.id})
+    with container.uow as work:
+        other = next(a.id for a in work.accounts.list_all() if a.nickname == "Terceira")
+    today = dt.date.today()
+    entry_on(client, first, today, "Da primeira")
+    entry_on(client, second, today, "Da segunda")
+    entry_on(client, other, today, "Da terceira")
+    for names in ("account_id", "account"):
+        page = client.get(f"/entries?{names}={first}&{names}={second}").text
+        assert sorted(listed_descriptions(page)) == ["Da primeira", "Da segunda"]
+    comma = client.get(f"/entries?account={first},{second}").text
+    assert sorted(listed_descriptions(comma)) == ["Da primeira", "Da segunda"]
+    assert f'name="account" value="{first}" checked' in comma and "Contas (2)" in comma
+    assert "Todas as contas" in client.get("/entries").text
+
+
+def test_several_categories_and_the_uncategorized_token_are_additive(
+    client: TestClient, container: Container
+) -> None:
+    checking, _ = setup_accounts(client, container)
+    with container.uow as work:
+        ids = {c.slug: c.id for c in work.categories.list_all()}
+    today = dt.date.today()
+    entry_on(client, checking, today, "Comida", category_id=ids["food"])
+    entry_on(client, checking, today, "Casa", category_id=ids["home"])
+    entry_on(client, checking, today, "Outro", category_id=ids["transport"])
+    entry_on(client, checking, today, "Sem rótulo", category_id=ids["uncategorized"])
+    both = client.get(f"/entries?category={ids['food']}&category_id={ids['home']}").text
+    assert sorted(listed_descriptions(both)) == ["Casa", "Comida"] and "Categorias (2)" in both
+    token = client.get("/entries?category=__uncategorized__&category=" + ids["home"]).text
+    assert sorted(listed_descriptions(token)) == ["Casa", "Sem rótulo"]
+    combined = client.get(
+        f"/entries?account={checking}&category={ids['food']}&category={ids['home']}&kind=expense"
+    ).text
+    assert sorted(listed_descriptions(combined)) == ["Casa", "Comida"]
+    assert "data-multi-filter" in combined and "Selecionar todas" in combined
+    assert 'value="__uncategorized__"' in combined  # the option the filter offers
+
+
+def test_the_year_view_lists_every_month_with_dividers_and_yearly_totals(
+    client: TestClient, container: Container
+) -> None:
+    checking, _ = setup_accounts(client, container)
+    year = dt.date.today().year
+    entry_on(client, checking, dt.date(year, 1, 5), "De janeiro", "100,00")
+    entry_on(client, checking, dt.date(year, 3, 9), "De março", "50,00")
+    entry_on(client, checking, dt.date(year, 3, 20), "Do fim de março", "25,00")
+    response = client.get(f"/entries?month=all&year={year}")
+    page, text = response.text, visible(response)
+    assert sorted(listed_descriptions(page)) == ["De janeiro", "De março", "Do fim de março"]
+    assert re.findall(r'data-month-divider="([^"]+)"', page) == [f"{year}-03", f"{year}-01"]
+    assert "Março" in text and "2 lançamentos · Gastos: R$ 75,00" in text
+    assert "1 lançamento · Gastos: R$ 100,00" in text
+    assert "Gastos do ano" in text and "Resultado anual" in text and "R$ 175,00" in text
+    assert "Gastos do dia: R$ 25,00" in text  # each day keeps its own header under its month
+    assert f'href="/entries?month=all&amp;year={year - 1}"' in page or f"year={year - 1}" in page
+    assert client.get(f"/entries?year={year}").text.count("data-month-divider") == 2  # year alone
+    monthly = client.get(f"/entries?month={year}-03").text
+    assert "data-month-divider" not in monthly and "data-period-year" in monthly
+
+
+def test_the_year_view_keeps_the_filters_and_a_new_entry_stays_in_the_year(
+    client: TestClient, container: Container
+) -> None:
+    first, _, second = three_accounts(client, container)
+    year = dt.date.today().year
+    entry_on(client, first, dt.date(year, 2, 1), "A")
+    entry_on(client, second, dt.date(year, 4, 1), "B")
+    page = client.get(f"/entries?month=all&year={year}&account={second}").text
+    assert listed_descriptions(page) == ["B"]
+    assert re.findall(r'data-month-divider="([^"]+)"', page) == [f"{year}-04"]
+    hidden = re.search(r'name="return_query" value="([^"]*)"', page)
+    assert hidden and "month=all" in hidden.group(1) and f"year={year}" in hidden.group(1)
+    done = client.post(
+        "/entries",
+        data={
+            "kind": "expense",
+            "date": dt.date(year, 6, 6).isoformat(),
+            "amount": "5,00",
+            "description": "Nova",
+            "account_id": second,
+            "return_query": hidden.group(1).replace("&amp;", "&"),
+        },
+    )
+    assert done.status_code == 303
+    location = done.headers["location"]
+    assert (
+        "month=all" in location and f"year={year}" in location and "month=2026-06" not in location
+    )
+
+
+def test_the_multi_balance_adds_the_chosen_accounts(
+    client: TestClient, container: Container
+) -> None:
+    first, _, second = three_accounts(client, container)
+    yesterday = dt.date.today() - dt.timedelta(days=1)
+    for account, amount in ((first, "1.000,00"), (second, "500,00")):
+        client.post(
+            f"/accounts/{account}/balance",
+            data={"date": (yesterday - dt.timedelta(days=1)).isoformat(), "amount": amount},
+        )
+    entry_on(client, first, yesterday, "Gasto", "100,00")
+    both = visible(client.get(f"/entries?account={first}&account={second}"))
+    assert "Saldo da conta: R$ 1.400,00" in both  # 900 + 500
+    assert "Saldo da conta: R$ 900,00" in visible(client.get(f"/entries?account={first}"))
