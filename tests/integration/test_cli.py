@@ -597,3 +597,45 @@ def test_reconcile_transfers_dry_run_changes_nothing_and_apply_links_the_pair() 
     assert "Backup criado" in applied and "1 transferência(s) ligada(s)" in applied
     assert "0 par(es) encontrado(s)" in run("reconcile-transfers")
     assert "transferência" in run("list", "-m", "2026-07").lower()
+
+
+def test_balance_calibrate_dry_run_then_apply_lands_on_the_trusted_balance() -> None:
+    setup_basic()
+    run("balance", "set", "corrente", "0,00", "-d", "01/01/2026")
+    run("balance", "set", "corrente", "0,00", "-d", "01/05/2026")  # the conflicting zero
+    run(
+        "add",
+        "3.000,00",
+        "Salário",
+        "-k",
+        "income",
+        "-c",
+        "salary",
+        "-d",
+        "10/03/2026",
+        "-a",
+        "corrente",
+    )
+    run("add", "1.200,00", "Aluguel", "-c", "home", "-d", "23/07/2026", "-a", "corrente")
+    args = (
+        "balance",
+        "calibrate",
+        "-t",
+        "corrente=44,86",
+        "--opening",
+        "01/01/2026",
+        "--on",
+        "08/10/2026",
+    )
+    dry = run(*args)
+    assert "Simulação: nada foi alterado" in dry and "01/05/2026" in dry
+    assert "R$ 1.800,00" in dry or "1.800,00" in dry  # 3.000 - 1.200 after the opening
+    assert "-R$ 1.200,00" in run(
+        "balance", "list"
+    )  # still the old anchors: 0 on 05/01, then the rent
+    applied = run(*args, "--apply")
+    assert "Backup criado" in applied and "Saldos gravados." in applied
+    listing = run("balance", "list")
+    assert "R$ 44,86" in listing  # today's balance is the trusted one
+    again = run("balance", "calibrate", "-t", "corrente=44,86")  # idempotent: the same opening
+    assert "-R$ 1.755,14" in again and "Removidos" in again

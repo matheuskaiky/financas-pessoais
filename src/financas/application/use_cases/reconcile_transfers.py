@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 
 from financas.application.queries.transfer_links import TRANSFER_ACCOUNT_KINDS
 from financas.application.services.reconcile_transfers import (
+    MIN_APPLY_CONFIDENCE,
     Candidate,
     PairProposal,
     Reconciliation,
@@ -129,12 +130,14 @@ class ApplyTransferPairs:
     def __init__(self, uow: UnitOfWork) -> None:
         self._uow = uow
 
-    def execute(self) -> ApplyResult:
+    def execute(self, min_confidence: int = MIN_APPLY_CONFIDENCE) -> ApplyResult:
+        """``min_confidence`` can only raise the bar: never below the scanner's own threshold."""
+        bar = max(min_confidence, MIN_APPLY_CONFIDENCE)
         linked = 0
         with self._uow as uow:  # scanned and written in the same block: no check-then-act gap
             candidates, by_id, _ = _candidates(uow)
             category = found(uow.categories.get_by_slug("transfer"), "category")
-            for pair in find_pairs(candidates).applicable:
+            for pair in (p for p in find_pairs(candidates).applicable if p.confidence >= bar):
                 out, inc = by_id[pair.outgoing.id], by_id[pair.incoming.id]
                 transfer_id = out.transfer_id or inc.transfer_id or new_id()
                 for leg in (out, inc):

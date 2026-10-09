@@ -7,6 +7,7 @@ import datetime as dt
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from financas.domain.errors import DomainError
 from financas.domain.models import AssetClass
 from financas.domain.services.balances import AnchorPoint
 
@@ -236,3 +237,25 @@ def capital_position(flows: Iterable[int], holdings: Sequence[HoldingCapital]) -
         profit / net if net > 0 else None,
         any(h.active and h.value_cents is None for h in holdings),
     )
+
+
+@dataclass(frozen=True)
+class RedemptionSplit:
+    """A redemption whose cash is smaller than what left the investment (tax, fees)."""
+
+    gross_cents: int  # what left the investment (the note or account)
+    net_cents: int  # what reached the checking account
+    tax_cents: int  # gross - net: kept by the institution or the state, derived, never typed
+
+
+def split_redemption(gross_cents: int, net_cents: int) -> RedemptionSplit:
+    """Gross, net and the difference of a redemption; the net is positive and never above the gross.
+
+    The taxes themselves are never computed here (rule 11): the user types what the institution
+    reports, and the difference is only recorded so the money reconciles cent by cent.
+    """
+    if gross_cents <= 0 or net_cents <= 0:
+        raise DomainError("AMOUNT_NOT_POSITIVE")
+    if net_cents > gross_cents:
+        raise DomainError("NET_ABOVE_GROSS")
+    return RedemptionSplit(gross_cents, net_cents, gross_cents - net_cents)

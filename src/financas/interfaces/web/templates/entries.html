@@ -6,7 +6,8 @@
 {% macro filter_url(extra) -%}
 /entries?{{ period_qs }}{% for k, v in filters.items() if v and k not in extra %}&{{ k }}={{ v|urlencode }}{% endfor %}{% for k, v in extra.items() if v %}&{{ k }}={{ v|urlencode }}{% endfor %}
 {%- endmacro %}
-{# The same page for another period ("month=2026-10" or "month=all&year=2026"): every active filter travels with it. #}
+{# The same page for another period ("month=2026-10" or "month=all&year=2026"): every active filter travels with the
+   arrows. The Ano / Por mês switch is a clean start (no filter): it never carries a selection nobody made for that view. #}
 {% macro month_url(period) -%}
 /entries?{{ period }}{% for k, v in filters.items() if v %}&{{ k }}={{ v|urlencode }}{% endfor %}
 {%- endmacro %}
@@ -21,8 +22,8 @@
     <a class="icon-btn" href="{{ month_url(prev_period_qs) }}" aria-label="{{ 'Ano anterior' if annual else 'Mês anterior' }}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a>
     <strong class="month-name">{{ month_label|capitalize }}</strong>
     <a class="icon-btn" href="{{ month_url(next_period_qs) }}" aria-label="{{ 'Próximo ano' if annual else 'Próximo mês' }}"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></a>
-    <a class="btn secondary period-pill" data-period-year href="{{ month_url(year_period_qs) }}"{% if annual %} aria-current="true"{% endif %}>Ano {{ year_value }}</a>
-    {% if annual %}<a class="btn secondary period-pill" data-period-month href="{{ month_url(month_period_qs) }}">Por mês</a>{% endif %}
+    <a class="btn secondary period-pill" data-period-year href="/entries?{{ year_period_qs }}"{% if annual %} aria-current="true"{% endif %}>Ano {{ year_value }}</a>
+    {% if annual %}<a class="btn secondary period-pill" data-period-month href="/entries?{{ month_period_qs }}">Por mês</a>{% endif %}
     <a class="btn only-narrow" href="#form">Novo lançamento</a>
   </div>
 </header>

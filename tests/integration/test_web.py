@@ -4268,3 +4268,57 @@ def test_the_multi_balance_adds_the_chosen_accounts(
     both = visible(client.get(f"/entries?account={first}&account={second}"))
     assert "Saldo da conta: R$ 1.400,00" in both  # 900 + 500
     assert "Saldo da conta: R$ 900,00" in visible(client.get(f"/entries?account={first}"))
+
+
+def test_switching_between_year_and_month_starts_clean_while_the_arrows_keep_filters(
+    client: TestClient, container: Container
+) -> None:
+    first, _, second = three_accounts(client, container)
+    year = dt.date.today().year
+    entry_on(client, first, dt.date(year, 2, 1), "A")
+    entry_on(client, second, dt.date(year, 4, 1), "B")
+    filtered = client.get(f"/entries?month=all&year={year}&account={second}").text
+    pills = {
+        k: v.replace("&amp;", "&")
+        for k, v in re.findall(r'data-period-(year|month) href="([^"]+)"', filtered)
+    }
+    assert pills["month"] == f"/entries?month={year}-{dt.date.today().month:02d}"  # no account here
+    assert "account" not in pills["month"] and "category" not in pills["month"]
+    arrows = re.findall(
+        r'class="icon-btn" href="([^"]+)" aria-label="(?:Ano anterior|Próximo ano)"', filtered
+    )
+    assert arrows and all(f"account={second}" in href.replace("%2C", ",") for href in arrows)
+    monthly = client.get(f"/entries?month={year}-04&account={second}").text
+    year_pill = re.search(r'data-period-year href="([^"]+)"', monthly)
+    href = year_pill.group(1).replace("&amp;", "&") if year_pill else ""
+    assert href == f"/entries?month=all&year={year}"
+    clean = client.get(href).text
+    assert sorted(listed_descriptions(clean)) == ["A", "B"]  # every account: an empty filter
+    assert "Todas as contas" in clean and "Todas as categorias" in clean
+    assert (
+        'name="account" value="' in clean
+        and " checked" not in clean.split('id="filter-accounts"')[1].split("</details>")[0]
+    )
+
+
+def test_saving_an_entry_a_filter_would_hide_drops_the_filters_so_the_row_is_shown(
+    client: TestClient, container: Container
+) -> None:
+    first, _, second = three_accounts(client, container)
+    today = dt.date.today()
+    base = {
+        "kind": "expense",
+        "date": today.isoformat(),
+        "amount": "5,00",
+        "description": "Novo",
+    }
+    # the list was filtered to the first account; the new entry is on the second
+    hidden = client.post(
+        "/entries", data={**base, "account_id": second, "return_query": f"account={first}"}
+    )
+    assert "account=" not in hidden.headers["location"] and "#entry-" in hidden.headers["location"]
+    # an entry the filter lets through keeps it
+    kept = client.post(
+        "/entries", data={**base, "account_id": first, "return_query": f"account={first}"}
+    )
+    assert f"account={first}" in kept.headers["location"]

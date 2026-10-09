@@ -17,6 +17,7 @@ from financas.domain.models import (
     Transaction,
 )
 from financas.domain.ports import UnitOfWork
+from financas.domain.services.investments import split_redemption
 
 
 class FlowDirection(StrEnum):
@@ -40,6 +41,11 @@ class RegisterInvestmentFlowCommand:
     description: str = ""
     notes: str | None = None
     holding_id: str | None = None  # required on a holdings-level account, refused otherwise
+    # redemptions only: what reached the other account when it is less than ``amount_cents`` (the
+    # gross that left the investment). The difference (tax, fees) leaves the investment as a
+    # one-legged transfer to nowhere tracked, tagged to the same note, so every cent is accounted
+    net_amount_cents: int | None = None
+    tax_description: str = ""  # stored as data, written by the adapter
 
 
 class RegisterInvestmentFlow:
@@ -68,18 +74,39 @@ class RegisterInvestmentFlow:
                 if other.kind is not AccountKind.CHECKING:
                     raise DomainError("ACCOUNT_KIND_NOT_ALLOWED", account_kind=other.kind.value)
             into = cmd.direction is FlowDirection.CONTRIBUTION
+            if into and cmd.net_amount_cents is not None:
+                raise DomainError("NET_ONLY_FOR_REDEMPTIONS")
+            redemption = (
+                split_redemption(cmd.amount_cents, cmd.net_amount_cents)
+                if cmd.net_amount_cents is not None
+                else None
+            )
+            cash = redemption.net_cents if redemption else cmd.amount_cents
             legs = build_transfer_legs(
                 uow,
                 RegisterTransferCommand(
                     from_account_id=cmd.other_account_id if into else cmd.investment_account_id,
                     to_account_id=cmd.investment_account_id if into else cmd.other_account_id,
                     posted_on=cmd.posted_on,
-                    amount_cents=cmd.amount_cents,
+                    amount_cents=cash,
                     description=cmd.description,
                     notes=cmd.notes,
                     holding_id=cmd.holding_id,
                 ),
             )
+            if redemption and redemption.tax_cents:
+                legs += build_transfer_legs(
+                    uow,
+                    RegisterTransferCommand(
+                        from_account_id=cmd.investment_account_id,
+                        to_account_id=None,  # kept by the institution or the state: not tracked
+                        posted_on=cmd.posted_on,
+                        amount_cents=redemption.tax_cents,
+                        description=cmd.tax_description,
+                        notes=cmd.notes,
+                        holding_id=cmd.holding_id,
+                    ),
+                )
             uow.transactions.add_many(legs)
             uow.commit()
         return legs

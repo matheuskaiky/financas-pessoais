@@ -139,6 +139,7 @@
             {% for a in checking_accounts %}<option value="{{ a.id }}" data-institution="{{ a.institution_id }}" {{ 'selected' if same|length == 1 and a.id == same[0].id }}>{{ a.nickname }}</option>{% endfor %}</select></label>
         <label class="field"><span>Valor</span><span class="money-field"><span class="cur" aria-hidden="true">{{ config.currency_symbol }}</span><input type="text" name="amount" inputmode="decimal" placeholder="0,00" required></span></label>
         <label class="field"><span>Data</span><input type="date" name="date" value="{{ today }}" required></label>
+        <label class="field wide"><span>Valor líquido recebido (só resgate, opcional)</span><span class="money-field"><span class="cur" aria-hidden="true">{{ config.currency_symbol }}</span><input type="text" name="net_amount" inputmode="decimal" placeholder="Igual ao valor"></span><small class="hint">Se o banco descontou imposto ou taxa: o valor acima é o bruto que saiu da aplicação e este é o que caiu na conta. A diferença fica registrada.</small></label>
         <button type="submit">Registrar</button>
       </form>
       <p class="hint">É uma transferência: não conta como receita nem despesa.</p>

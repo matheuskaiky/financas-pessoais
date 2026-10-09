@@ -280,3 +280,41 @@ def test_changing_the_control_mode_explains_what_blocks_it_and_can_archive_the_n
         (held,) = work.holdings.list_all()
     assert account and account.tracking is not None and account.tracking.value == "account"
     assert held.status.value == "redeemed"  # archived, not deleted
+
+
+def test_a_taxed_redemption_through_the_form_records_the_net_and_the_difference(
+    client: TestClient, container: Container
+) -> None:
+    checking, savings, issuer = make_broker(client, container)
+    new_holding(client, savings, issuer, contribute="1", from_account_id=checking)
+    holding = holding_of(container)
+    done = client.post(
+        "/investments/flow",
+        data={
+            "direction": "withdrawal",
+            "amount": "1.050,00",
+            "net_amount": "1.000,00",
+            "date": TODAY.isoformat(),
+            "target": f"h:{holding.id}",
+            "other_account_id": checking,
+        },
+    )
+    assert done.status_code == 303
+    with container.uow as work:
+        cash = [t for t in work.transactions.list_by_account(checking) if t.amount_cents > 0]
+        legs = work.transactions.list_by_account(savings)
+    assert [t.amount_cents for t in cash if t.posted_on == TODAY] == [100_000]
+    assert sorted(t.amount_cents for t in legs if t.posted_on == TODAY) == [-100_000, -5_000]
+    too_much = client.post(
+        "/investments/flow",
+        data={
+            "direction": "withdrawal",
+            "amount": "100,00",
+            "net_amount": "200,00",
+            "date": TODAY.isoformat(),
+            "target": f"h:{holding.id}",
+            "other_account_id": checking,
+        },
+    )
+    assert too_much.status_code == 400 and "não pode ser maior" in too_much.text
+    assert "Valor líquido recebido" in client.get("/investments").text
